@@ -1,0 +1,42 @@
+plugins { id 'com.android.application' }
+
+def signingFile = System.getenv('TM_KEYSTORE_FILE')
+def signingPassword = System.getenv('TM_KEYSTORE_PASSWORD')
+def persistentSigning = signingFile && signingPassword
+
+android {
+    namespace 'de.tabletmanager.client'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'de.tabletmanager.client'
+        minSdk 25
+        targetSdk 35
+        versionCode 13
+        versionName '0.3.1'
+    }
+
+    signingConfigs {
+        if (persistentSigning) {
+            persistent {
+                storeFile file(signingFile)
+                storeType 'PKCS12'
+                storePassword signingPassword
+                keyAlias 'tablet-manager'
+                keyPassword signingPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (persistentSigning) signingConfig signingConfigs.persistent
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
