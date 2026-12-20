@@ -36,9 +36,10 @@ jobs:
       - name: Test HTTP, frame analysis, local wake, startup, updates, navigation, web display and recovery
         run: |
           mkdir -p test-output
-          javac -d test-output app/src/main/java/de/tabletmanager/client/{LocalApiServer,DiagnosticPolicy,FrameAnalyzer,LocalWakePolicy,AutoSleepPolicy,WakeTestPolicy,BrightnessPolicy,TokenPolicy,StartupPolicy,UpdatePolicy,NavigationPolicy,WebDisplayPolicy,VisRecoveryPolicy,VisHealthProbe,RemoteSettingsPolicy}.java test/{LocalApiServerTest,DiagnosticPolicyTest,FrameAnalyzerTest,LocalWakePolicyTest,AutoSleepPolicyTest,WakeTestPolicyTest,BrightnessPolicyTest,StartupPolicyTest,UpdatePolicyTest,NavigationPolicyTest,WebDisplayPolicyTest,VisRecoveryPolicyTest,VisHealthProbeTest,RemoteSettingsPolicyTest}.java
+          javac -d test-output app/src/main/java/de/tabletmanager/client/{LocalApiServer,DiagnosticPolicy,WifiSelectionPolicy,FrameAnalyzer,LocalWakePolicy,AutoSleepPolicy,WakeTestPolicy,BrightnessPolicy,TokenPolicy,StartupPolicy,UpdatePolicy,NavigationPolicy,WebDisplayPolicy,VisRecoveryPolicy,VisHealthProbe,RemoteSettingsPolicy}.java test/{LocalApiServerTest,DiagnosticPolicyTest,WifiSelectionPolicyTest,FrameAnalyzerTest,LocalWakePolicyTest,AutoSleepPolicyTest,WakeTestPolicyTest,BrightnessPolicyTest,StartupPolicyTest,UpdatePolicyTest,NavigationPolicyTest,WebDisplayPolicyTest,VisRecoveryPolicyTest,VisHealthProbeTest,RemoteSettingsPolicyTest}.java
           java -cp test-output de.tabletmanager.client.LocalApiServerTest
           java -cp test-output de.tabletmanager.client.DiagnosticPolicyTest
+          java -cp test-output de.tabletmanager.client.WifiSelectionPolicyTest
           java -cp test-output de.tabletmanager.client.FrameAnalyzerTest
           java -cp test-output de.tabletmanager.client.LocalWakePolicyTest
           java -cp test-output de.tabletmanager.client.WakeTestPolicyTest

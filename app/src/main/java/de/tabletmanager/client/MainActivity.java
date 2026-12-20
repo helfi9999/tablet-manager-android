@@ -60,9 +60,10 @@ import java.util.concurrent.TimeoutException;
 
 public final class MainActivity extends Activity {
     private static final int API_PORT = 8765;
-    private static final String VERSION = "0.3.5";
+    private static final String VERSION = "0.3.6";
     private static final int CAMERA_PERMISSION = 240;
     private static final int BOOT_NOTIFICATION_PERMISSION = 241;
+    private static final int EXPORT_DIAGNOSTICS = 242;
     private SharedPreferences prefs;
     private String token;
     private DashboardWebView web;
@@ -96,6 +97,9 @@ public final class MainActivity extends Activity {
     private String apiHealth="idle",diagnosticCameraState="",diagnosticVisState="";
     private long lastBindErrorAt=-1;
     private Boolean diagnosticWifi;
+    private Network selectedWifi;
+    private String wifiSelection="";
+    private long nextHeartbeat;
     private InetAddress startingAddress;
     private String pendingBootUrl;
     private final VisRecoveryPolicy visRecovery=new VisRecoveryPolicy();
@@ -119,6 +123,7 @@ public final class MainActivity extends Activity {
         @Override public void run() {
             if(destroyed||(!resumed&&!autoSleepArmed))return;
             if(resumed){
+                ensureScreenAwake();
                 retryConnectivity();
                 checkVisRecovery();
                 maybeCheckUpdate(false);
@@ -510,6 +515,7 @@ public final class MainActivity extends Activity {
             +"und kann das Gerät bei Bewegung aufwecken. Keine Speicherung von Bildern. "
             +"Benachrichtigung zum Stoppen; hoher Stromverbrauch möglich. Bei Fehlern wird die VIS eingeblendet. "
             +"Maximal 12 Stunden je Abschaltzyklus. Standard: aus.",13));
+        content.addView(text("Schwarzbild-Modus: Android-Bildschirmtimeout möglichst auf Nie stellen, wenn das Tablet trotz App-Bildschirmschutz einschläft. Nur für echtes Display-Aus den kurzen Timeout verwenden.",13));
         content.addView(text("Display-Aus-Status: "+autoSleepStatus+" · Android-Timeout: "+(screenTimeout()/1000)+" s",13));
         content.addView(text("Die App blendet ihre schwarze Anzeige bei neuer Bewegung direkt ein, ohne auf ioBroker zu warten. Physisches Aufwecken ist nur mit der zusätzlichen Display-Aus-Option möglich.",13));
         content.addView(text("Die normale Kameraüberwachung läuft nur in der geöffneten App. Ausnahmen: freiwilliger Aufwecktest und aktivierter Display-Aus-Modus mit sichtbarer Benachrichtigung. Es werden keine Bilder, Videos oder Audiodaten gespeichert oder übertragen. Nur relative Helligkeit und Bewegung werden an ioBroker gemeldet. Die Kamera kann den Stromverbrauch erhöhen.",13));
@@ -549,6 +555,7 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, "Token kopiert – vertraulich behandeln", Toast.LENGTH_SHORT).show();
         }));
         content.addView(button("Lokales Diagnoseprotokoll",v->showDiagnostics()));
+        content.addView(button("Diagnose als Textdatei speichern",v->exportDiagnostics()));
         content.addView(text("Die API verwendet HTTP über WLAN. Keine Portfreigaben ins Internet; nur im geschützten Netz nutzen. Vollbild ist kein gesperrter Kiosk-Modus.", 13));
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Geräteeinstellungen").setView(scroll)
             .setNegativeButton("Abbrechen", null).setPositiveButton("Speichern", null).create();
@@ -630,6 +637,36 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this,"Diagnose kopiert",Toast.LENGTH_SHORT).show();
             }).show();
     }
+    private void exportDiagnostics(){
+        Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TITLE,"tablet-manager-diagnose.txt");
+        try{startActivityForResult(intent,EXPORT_DIAGNOSTICS);}
+        catch(android.content.ActivityNotFoundException e){
+            Toast.makeText(this,"Keine Dateiauswahl verfügbar",Toast.LENGTH_LONG).show();
+        }
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request!=EXPORT_DIAGNOSTICS||result!=RESULT_OK||data==null||data.getData()==null)return;
+        try(java.io.OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){
+            if(out==null)throw new java.io.IOException("No stream");
+            out.write(ClientDiagnostics.history().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            Toast.makeText(this,"Diagnose gespeichert",Toast.LENGTH_SHORT).show();
+        }catch(Exception e){
+            ClientDiagnostics.exception("Diagnostic export failed",e);
+            Toast.makeText(this,"Diagnose konnte nicht gespeichert werden",Toast.LENGTH_LONG).show();
+        }
+    }
+    private void ensureScreenAwake(){
+        if(resumed&&!autoSleepArmed){
+            if((getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)==0){
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                ClientDiagnostics.record("Keep-screen-on flag restored");
+            }
+        }
+    }
     private void recordHealthChanges(){
         boolean wifi=wifiAddress()!=null;
         if(diagnosticWifi==null||diagnosticWifi!=wifi){
@@ -642,6 +679,12 @@ public final class MainActivity extends Activity {
         String vis=visRecovery.status();
         if(!vis.equals(diagnosticVisState)){
             diagnosticVisState=vis;ClientDiagnostics.record("VIS recovery "+vis);
+        }
+        long now=SystemClock.elapsedRealtime();
+        if(now>=nextHeartbeat){
+            nextHeartbeat=now+60000L;
+            ClientDiagnostics.record("Heartbeat: resumed="+resumed+" interactive="+screenInteractive()
+                +" blank="+blanked+" armed="+autoSleepArmed+" wifi="+wifi+" REST="+apiHealth+" camera="+camera+" VIS="+vis);
         }
     }
     private void apiHealth(String next){
@@ -753,21 +796,40 @@ public final class MainActivity extends Activity {
         },"tablet-manager-update-check").start();
     }
 
-    private InetAddress wifiAddress() {
-        try {
-            ConnectivityManager cm = (ConnectivityManager)getSystemService(Context.CONNECTIVITY_SERVICE);
-            Network n = cm.getActiveNetwork();
-            if (n == null) return null;
-            NetworkCapabilities caps = cm.getNetworkCapabilities(n);
-            if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return null;
-            LinkProperties props = cm.getLinkProperties(n);
-            if (props == null) return null;
-            for (LinkAddress address : props.getLinkAddresses()) {
-                InetAddress ip = address.getAddress();
-                if (ip instanceof Inet4Address && ip.isSiteLocalAddress()) return ip;
-            }
-        } catch (Exception ignored) {}
+    private static InetAddress privateWifiAddress(ConnectivityManager cm,Network network){
+        if(network==null)return null;
+        NetworkCapabilities caps=cm.getNetworkCapabilities(network);
+        if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            ||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))return null;
+        LinkProperties props=cm.getLinkProperties(network);
+        if(props==null)return null;
+        for(LinkAddress address:props.getLinkAddresses()){
+            InetAddress ip=address.getAddress();
+            if(ip instanceof Inet4Address&&ip.isSiteLocalAddress())return ip;
+        }
         return null;
+    }
+    private Network selectWifi(ConnectivityManager cm){
+        Network active=cm.getActiveNetwork();
+        java.util.List<Network> eligible=new java.util.ArrayList<>();
+        // Preserve the established Wi-Fi when Android temporarily switches its default route.
+        if(privateWifiAddress(cm,selectedWifi)!=null)eligible.add(selectedWifi);
+        if(privateWifiAddress(cm,active)!=null&&!eligible.contains(active))eligible.add(active);
+        // API 25 compatible fallback: an actual connected private Wi-Fi, never a mobile/VPN address.
+        if(eligible.isEmpty())for(Network n:cm.getAllNetworks())
+            if(privateWifiAddress(cm,n)!=null&&!eligible.contains(n))eligible.add(n);
+        selectedWifi=WifiSelectionPolicy.choose(eligible,selectedWifi,active);
+        String route=selectedWifi==null?"none":selectedWifi.equals(active)?"default":"non-default Wi-Fi";
+        if(!route.equals(wifiSelection)){
+            wifiSelection=route;ClientDiagnostics.record("Wi-Fi selection "+route);
+        }
+        return selectedWifi;
+    }
+    private InetAddress wifiAddress() {
+        try{
+            ConnectivityManager cm=(ConnectivityManager)getSystemService(Context.CONNECTIVITY_SERVICE);
+            return cm==null?null:privateWifiAddress(cm,selectWifi(cm));
+        }catch(RuntimeException e){return null;}
     }
 
     private boolean screenInteractive(){
@@ -810,10 +872,12 @@ public final class MainActivity extends Activity {
                             throw new IllegalStateException("API stopped");
                     }
                     @Override public String status() throws Exception {
-                        return onUi(() -> { checkActive(); return deviceStatus(); });
+                        try{return onUi(() -> { checkActive(); return deviceStatus(); });}
+                        catch(Exception e){ClientDiagnostics.exception("REST status failed",e);throw e;}
                     }
                     @Override public String command(String data) throws Exception {
-                        return onUi(() -> { checkActive(); return execute(data); });
+                        try{return onUi(() -> { checkActive(); return execute(data); });}
+                        catch(Exception e){ClientDiagnostics.exception("REST command failed",e);throw e;}
                     }
                 });
                 runOnUiThread(() -> {
@@ -1030,12 +1094,8 @@ public final class MainActivity extends Activity {
     private Network activeWifiNetwork() {
         try {
             ConnectivityManager cm=(ConnectivityManager)getSystemService(Context.CONNECTIVITY_SERVICE);
-            if(cm==null)return null;
-            Network network=cm.getActiveNetwork();
-            if(network==null)return null;
-            NetworkCapabilities caps=cm.getNetworkCapabilities(network);
-            return caps!=null&&caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)?network:null;
-        }catch(Exception e){return null;}
+            return cm==null?null:selectWifi(cm);
+        }catch(RuntimeException e){return null;}
     }
 
     private void checkVisRecovery() {
@@ -1115,6 +1175,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         ClientDiagnostics.record("Activity resumed");
         resumed = true;
+        ensureScreenAwake();
         if(autoSleepArmed&&screenInteractive())WakeTestService.endAutomatic(this,false);
         applyWindowBrightness();
         refreshCamera();
@@ -1134,6 +1195,7 @@ public final class MainActivity extends Activity {
         visRecovery.invalidateProbe();
         networkHandler.removeCallbacks(networkWatch);
         if(!autoSleepArmed){
+            if(!screenInteractive())ClientDiagnostics.record("Unarmed screen off; honoring Android pause");
             if(autoSleepRequested){
                 autoSleepRequested=false;
                 WakeTestService.endAutomatic(this,false);
@@ -1240,6 +1302,7 @@ public final class MainActivity extends Activity {
         if(value&&!blanked)blankedAt=SystemClock.elapsedRealtime();
         else if(!value)blankedAt=-1;
         blanked = value;
+        ensureScreenAwake();
         // Keep the touchable black view and wake mechanisms active; dim only this app window.
         if (value) blank.setVisibility(View.VISIBLE);
         applyWindowBrightness();

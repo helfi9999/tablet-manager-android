@@ -2,7 +2,7 @@ package de.tabletmanager.client;
 
 /** Bounded, local-only diagnostic history. Callers must never include user settings or payloads. */
 final class DiagnosticPolicy {
-    static final int MAX_LINES=100, MAX_LINE=220;
+    static final int MAX_LINES=300, MAX_LINE=220;
     static String append(String history,String line){
         String safe=line.replace('\n',' ').replace('\r',' ');
         if(safe.length()>MAX_LINE)safe=safe.substring(0,MAX_LINE);

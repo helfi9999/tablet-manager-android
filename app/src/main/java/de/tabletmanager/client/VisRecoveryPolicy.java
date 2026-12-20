@@ -17,7 +17,7 @@ final class VisRecoveryPolicy {
     private String endpoint, target;
     private long nextReloadAllowed;
     private long lastReload;
-    private int generation;
+    private int generation, failedProbes;
     private String status="off";
 
     // Match VIS/Vis-2 runtime documents only; never probe editors or arbitrary action URLs.
@@ -56,6 +56,7 @@ final class VisRecoveryPolicy {
         pending=false;
         pageBlocked=false;
         nextReloadAllowed=0;
+        failedProbes=0;
         generation++;
         status=enabled?"idle":"off";
         observe(current);
@@ -70,10 +71,12 @@ final class VisRecoveryPolicy {
         if(endpoint!=null&&endpoint.equals(endpoint(url))) {
             if(target==null) {
                 generation++;
+                failedProbes=0;
                 status="checking";
             } else if(!sameDocument(url)) {
                 // A new VIS project in the same runtime must not use a previous probe result.
                 generation++;
+                failedProbes=0;
                 if(pageBlocked){pageBlocked=false;status="checking";}
             }
             target=url;
@@ -81,6 +84,7 @@ final class VisRecoveryPolicy {
             // A deliberate navigation away from the configured VIS cancels old recovery.
             generation++;
             target=null;
+            failedProbes=0;
             pending=false;
             pageBlocked=false;
             status="idle";
@@ -136,7 +140,11 @@ final class VisRecoveryPolicy {
     boolean checked(Result result,long elapsed,long wallTime) {
         if(!active())return false;
         if(pageBlocked) {status="blocked";return false;}
-        if(result==Result.UNAVAILABLE) {pending=true;status="serverUnavailable";return false;}
+        if(result==Result.UNAVAILABLE) {
+            if(pending||++failedProbes>=2){pending=true;status="serverUnavailable";}
+            return false;
+        }
+        failedProbes=0;
         if(result==Result.BLOCKED) {status="blocked";return false;}
         if(pending&&elapsed>=nextReloadAllowed) {
             pending=false;
@@ -149,7 +157,7 @@ final class VisRecoveryPolicy {
         return false;
     }
 
-    void invalidateProbe(){generation++;}
+    void invalidateProbe(){generation++;failedProbes=0;}
     boolean active(){return enabled&&target!=null&&endpoint!=null;}
     boolean enabled(){return enabled;}
     boolean pending(){return pending;}

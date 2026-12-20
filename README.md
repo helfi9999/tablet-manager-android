@@ -8,6 +8,14 @@ Android client for [ioBroker.tablet-manager](https://github.com/helfi9999/ioBrok
 
 [Signed APK releases](https://github.com/helfi9999/tablet-manager-android/releases). Existing installations up to 0.3.0 must first receive signed bridge version 0.3.1 from the [old repository](https://github.com/helfi9999/ioBroker.tablet-manager/releases). Keep the existing app installed. Package ID `de.tabletmanager.client` and signing key must remain unchanged. Version 0.3.1 (code 13) changes the update repository only.
 
+### 0.3.6 (code 18) – network stability (experimental)
+
+- Keep using a validated private Wi-Fi network when Android changes the default route; fall back only to a unique eligible Wi-Fi, not VPN or mobile networks. The REST listener still binds only to that private IPv4 address. A real network loss can still interrupt the API.
+- Do not reload VIS after a single failed health probe; require two consecutive failures, or an explicit page error or detected Wi-Fi loss. Existing retry limits remain.
+- Recheck the window keep-awake flag while visible and not in an intentionally armed display-off cycle. In black overlay mode, a long Android screen timeout can help on devices that ignore this flag. No wake or REST access is added for ordinary Android background sleep.
+- Local diagnostics retain up to 300 events and minute-by-minute health markers; export to a text file via the Android file picker, with no new storage permissions. REST status and command exceptions record only type and app code location.
+- Private test build; physical display off and camera wake policy unchanged. Stability on target tablets still requires testing.
+
 ### 0.3.5 (code 17) – reliability diagnostics (experimental)
 
 - Retry the authenticated, private-Wi-Fi REST listener every five seconds when the client is visible or during an explicitly armed screen-off cycle. Detect a closed, stalled or failed listener and rebuild it; discard stale setup attempts. No remote control is enabled for unrelated background use.

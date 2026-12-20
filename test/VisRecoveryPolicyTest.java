@@ -30,6 +30,12 @@ public final class VisRecoveryPolicyTest {
         require(p.active()&&VIEW.equals(p.target()),"same runtime target");
         require(!p.checked(UP,0,1000)&&"reachable".equals(p.status()),"initial healthy no reload");
         require(!p.checked(UP,10000,11000),"healthy no periodic reload");
+        require(!p.checked(DOWN,11000,12000)&&!p.pending(),"one probe failure does not reload");
+        require(!p.checked(UP,12000,13000)&&!p.pending(),"isolated probe failure recovered without reload");
+        require(!p.checked(DOWN,13000,14000)&&!p.pending(),"failure streak reset");
+        require(!p.checked(DOWN,14000,15000)&&p.pending(),"two consecutive failures mark outage");
+        require(p.checked(UP,15000,16000),"recover confirmed outage");
+        p.reset(true,START,VIEW);
         p.wifiLost();
         require(p.pending()&&"waitingWifi".equals(p.status()),"wifi loss pending");
         p.observe("chrome-error://chromewebdata/");
