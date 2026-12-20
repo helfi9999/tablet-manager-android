@@ -8,6 +8,13 @@ Android client for [ioBroker.tablet-manager](https://github.com/helfi9999/ioBrok
 
 [Signed APK releases](https://github.com/helfi9999/tablet-manager-android/releases). Existing installations up to 0.3.0 must first receive signed bridge version 0.3.1 from the [old repository](https://github.com/helfi9999/ioBroker.tablet-manager/releases). Keep the existing app installed. Package ID `de.tabletmanager.client` and signing key must remain unchanged. Version 0.3.1 (code 13) changes the update repository only.
 
+### 0.3.2 (code 14)
+
+- While the black display overlay is active, request the Android window brightness minimum (0.0 instead of 0.01). Keep the configured visible brightness and restore the current target when waking. Apply the brightness override again when the Activity resumes or regains window focus. Tap and local camera-motion wake remain available. No global brightness permissions or power-state changes are introduced.
+- The actual lowest backlight level is controlled by the tablet hardware and Android firmware; the overlay is not a hardware screen-off operation.
+
+Deutsch: Beim Ausblenden wird die niedrigste verfügbare Displayhelligkeit angefordert. Beim Einblenden wird der zuvor eingestellte bzw. zwischenzeitlich aktualisierte Helligkeitswert verwendet. Tippen und lokale Kamera-Bewegung bleiben als Aufweckmethoden erhalten. Die tatsächlich erreichbare Dunkelheit hängt vom Gerät ab.
+
 Deutsch: APK herunterladen und als Update installieren, nicht deinstallieren. VIS-Adresse und Token bleiben bei identischer Signatur erhalten. REST nur im geschützten WLAN verwenden, keine Internet-Portfreigabe. Weitere Einrichtung und Funktionsbeschreibung im Adapter-README.
 
 ## Build and release

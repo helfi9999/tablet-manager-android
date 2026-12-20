@@ -59,7 +59,7 @@ import java.util.concurrent.TimeoutException;
 
 public final class MainActivity extends Activity {
     private static final int API_PORT = 8765;
-    private static final String VERSION = "0.3.1";
+    private static final String VERSION = "0.3.2";
     private static final int CAMERA_PERMISSION = 240;
     private static final int BOOT_NOTIFICATION_PERMISSION = 241;
     private SharedPreferences prefs;
@@ -130,7 +130,7 @@ public final class MainActivity extends Activity {
         makeUi();
         if(prefs.getBoolean(StartupPolicy.FULLSCREEN,false))setFullscreen(true);
         cameraMonitor = new CameraMonitor(eventAt -> runOnUiThread(() -> onCameraMotion(eventAt)));
-        applyBrightness(Math.max(1, Math.min(100, prefs.getInt("brightness", 60))));
+        applyBrightness(BrightnessPolicy.clampVisible(prefs.getInt("brightness", 60)));
         tts = new TextToSpeech(this, status -> ttsReady = status == TextToSpeech.SUCCESS);
         String url = prefs.getString("startUrl", "");
         resetVisRecovery(isWebUrl(url)?url:null);
@@ -885,6 +885,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        applyWindowBrightness();
         refreshCamera();
         BootReceiver.cancelNotification(this);
         networkHandler.removeCallbacks(networkWatch);
@@ -942,12 +943,26 @@ public final class MainActivity extends Activity {
         } else getWindow().getDecorView().setSystemUiVisibility(0);
         root.requestApplyInsets();
     }
-    private void applyBrightness(int value) {
-        brightness = value;
+    private void applyWindowBrightness() {
         WindowManager.LayoutParams attrs = getWindow().getAttributes();
-        attrs.screenBrightness = blanked ? 0.01f : value / 100f;
+        // Android's 0.0 override requests the hardware's minimum brightness.
+        // This is a foreground window override, not a system brightness or power change.
+        attrs.screenBrightness = BrightnessPolicy.windowBrightness(brightness, blanked);
         getWindow().setAttributes(attrs);
-        prefs.edit().putInt("brightness", value).apply();
+    }
+    private void applyBrightness(int value) {
+        brightness = BrightnessPolicy.clampVisible(value);
+        applyWindowBrightness();
+        // Preserve the intended visible brightness even if an automation changes it while blanked.
+        if (prefs.getInt("brightness", -1) != brightness) {
+            prefs.edit().putInt("brightness", brightness).apply();
+        }
+    }
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && prefs != null && blank != null) {
+            applyWindowBrightness();
+        }
     }
     private void onCameraMotion(long eventAt) {
         if(cameraMonitor==null||!cameraMonitor.snapshot().active())return;
@@ -958,8 +973,10 @@ public final class MainActivity extends Activity {
         if(value&&!blanked)blankedAt=SystemClock.elapsedRealtime();
         else if(!value)blankedAt=-1;
         blanked = value;
-        blank.setVisibility(value ? View.VISIBLE : View.GONE);
-        applyBrightness(brightness);
+        // Keep the touchable black view and wake mechanisms active; dim only this app window.
+        if (value) blank.setVisibility(View.VISIBLE);
+        applyWindowBrightness();
+        if (!value) blank.setVisibility(View.GONE);
         applyChrome();
     }
     @Override public void onBackPressed() {
