@@ -59,7 +59,7 @@ import java.util.concurrent.TimeoutException;
 
 public final class MainActivity extends Activity {
     private static final int API_PORT = 8765;
-    private static final String VERSION = "0.3.2";
+    private static final String VERSION = "0.3.3";
     private static final int CAMERA_PERMISSION = 240;
     private static final int BOOT_NOTIFICATION_PERMISSION = 241;
     private SharedPreferences prefs;
@@ -75,6 +75,8 @@ public final class MainActivity extends Activity {
     private Button homeButton;
     private TextView cameraIndicator;
     private CameraMonitor cameraMonitor;
+    private boolean wakeTestPreparing;
+    private final Runnable resumeCameraAfterTest=()->refreshCamera();
     private TextToSpeech tts;
     private boolean ttsReady;
     private boolean settingsOpen;
@@ -477,7 +479,7 @@ public final class MainActivity extends Activity {
         cameraEnabled.setOnCheckedChangeListener((view,checked)->localWake.setEnabled(checked));
         content.addView(localWake);
         content.addView(text("Die App blendet ihre schwarze Anzeige bei neuer Bewegung direkt ein, ohne auf ioBroker zu warten. Kein Aufwecken des physischen Android-Displays.",13));
-        content.addView(text("Die Frontkamera wird nur in der geöffneten App verwendet. Es werden keine Bilder, Videos oder Audiodaten gespeichert oder übertragen. Nur relative Helligkeit und Bewegung werden an ioBroker gemeldet. Die Kamera kann den Stromverbrauch erhöhen.",13));
+        content.addView(text("Die normale Kameraüberwachung läuft nur in der geöffneten App. Der separate, zeitlich begrenzte Aufwecktest ist die einzige Ausnahme. Es werden keine Bilder, Videos oder Audiodaten gespeichert oder übertragen. Nur relative Helligkeit und Bewegung werden an ioBroker gemeldet. Die Kamera kann den Stromverbrauch erhöhen.",13));
         content.addView(text("Bewegungsempfindlichkeit (1–100)",15));
         SeekBar sensitivity = new SeekBar(this);
         sensitivity.setMax(99);
@@ -490,7 +492,11 @@ public final class MainActivity extends Activity {
         });
         content.addView(sensitivity);
         content.addView(sensitivityValue);
-        content.addView(text("Kamerastatus: "+cameraMonitor.snapshot().status,13));
+        content.addView(text("Kamerastatus: "+cameraSnapshot().status,13));
+        content.addView(text("Experimenteller Teclast-Aufwecktest: prüft die Frontkamera bei echtem Display-Aus. "
+            +"Keine automatische Abschaltung, keine Geräteadministratorrechte. Der Test endet spätestens nach etwa 65 Sekunden. "
+            +"Benachrichtigung zum Stoppen; Ein-/Aus-Taste bleibt jederzeit verfügbar. Nutzt die bereits gespeicherten Kameraeinstellungen.",13));
+        content.addView(text("Letzter Aufwecktest: "+prefs.getString(WakeTestService.RESULT,"noch nicht getestet"),13));
         InetAddress local = wifiAddress();
         content.addView(text("WLAN-Adresse: " + (local == null ? "Kein WLAN" : local.getHostAddress()) + ":" + API_PORT, 14));
         content.addView(text("API-Token (privat halten)", 15));
@@ -512,6 +518,10 @@ public final class MainActivity extends Activity {
         content.addView(text("Die API verwendet HTTP über WLAN. Keine Portfreigaben ins Internet; nur im geschützten Netz nutzen. Vollbild ist kein gesperrter Kiosk-Modus.", 13));
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Geräteeinstellungen").setView(scroll)
             .setNegativeButton("Abbrechen", null).setPositiveButton("Speichern", null).create();
+        content.addView(button("Kamera-Aufwecktest starten",v->{
+            dialog.dismiss();
+            startWakeTest();
+        }));
         dialog.setOnDismissListener(d -> settingsOpen = false);
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String address = url.getText().toString().trim();
@@ -747,8 +757,56 @@ public final class MainActivity extends Activity {
         if (statusLabel != null) statusLabel.setText("Lokale Steuerung aus");
     }
 
+    private CameraMonitor.Snapshot cameraSnapshot(){
+        if(WakeTestService.running())return WakeTestService.snapshot();
+        return cameraMonitor==null?new CameraMonitor.Snapshot("off"):cameraMonitor.snapshot();
+    }
+
+    private void startWakeTest(){
+        if(!resumed||wakeTestPreparing||WakeTestService.running())return;
+        if(!prefs.getBoolean("cameraEnabled",false)||checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
+            Toast.makeText(this,"Bitte zuerst die Frontkamera in den Einstellungen aktivieren und speichern.",Toast.LENGTH_LONG).show();
+            return;
+        }
+        if(!WakeTestService.noSecureLock(this)){
+            Toast.makeText(this,"Test bei aktiver sicherer Displaysperre nicht verfügbar.",Toast.LENGTH_LONG).show();
+            return;
+        }
+        if(!WakeTestService.notificationsAllowed(this)){
+            if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},BOOT_NOTIFICATION_PERMISSION);
+            Toast.makeText(this,"Benachrichtigungen erlauben und den Test erneut starten.",Toast.LENGTH_LONG).show();
+            return;
+        }
+        wakeTestPreparing=true;
+        CameraMonitor closing=cameraMonitor;
+        cameraMonitor=null;
+        Runnable launch=()->runOnUiThread(()->{
+            wakeTestPreparing=false;
+            if(destroyed)return;
+            if(!resumed||!WakeTestService.launch(this,prefs.getInt("cameraSensitivity",50))){
+                Toast.makeText(this,"Test konnte nicht gestartet werden.",Toast.LENGTH_LONG).show();
+            }else{
+                prefs.edit().putString(WakeTestService.RESULT,"Test läuft").apply();
+                Toast.makeText(this,"Kamera wird vorbereitet. Bitte auf Bereit-Hinweis warten.",Toast.LENGTH_LONG).show();
+            }
+            refreshCamera();
+        });
+        if(closing!=null)closing.close(launch);else launch.run();
+    }
+
     private void refreshCamera() {
-        if(cameraMonitor==null)return;
+        networkHandler.removeCallbacks(resumeCameraAfterTest);
+        if(destroyed||wakeTestPreparing)return;
+        if(WakeTestService.running()){
+            cameraIndicator.setVisibility(resumed?View.VISIBLE:View.GONE);
+            if(resumed)networkHandler.postDelayed(resumeCameraAfterTest,500L);
+            return;
+        }
+        if(cameraMonitor==null){
+            if(!resumed)return;
+            cameraMonitor=new CameraMonitor(eventAt->runOnUiThread(()->onCameraMotion(eventAt)));
+        }
         boolean enabled=resumed&&prefs.getBoolean("cameraEnabled",false);
         boolean granted=checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED;
         cameraMonitor.configure(enabled&&granted,prefs.getInt("cameraSensitivity",50));
@@ -908,6 +966,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         destroyed=true;
+        networkHandler.removeCallbacks(resumeCameraAfterTest);
         visRecovery.invalidateProbe();
         networkHandler.removeCallbacks(networkWatch);
         if(cameraMonitor!=null)cameraMonitor.close();
@@ -1019,7 +1078,7 @@ public final class MainActivity extends Activity {
         data.put("fullscreen",fullscreen);
         data.put("brightness", brightness);
         data.put("blanked", blanked);
-        CameraMonitor.Snapshot camera = cameraMonitor.snapshot();
+        CameraMonitor.Snapshot camera = cameraSnapshot();
         boolean allowed = prefs.getBoolean("cameraEnabled",false) &&
             checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED;
         boolean active = allowed && camera.active();

@@ -8,7 +8,7 @@ import android.os.HandlerThread;
 import android.os.SystemClock;
 import java.util.List;
 
-/** Foreground-only front-camera monitor. Camera operations run on a dedicated Looper. */
+/** Local front-camera monitor. Camera operations run on a dedicated Looper. */
 @SuppressWarnings("deprecation")
 final class CameraMonitor {
     private static final long SAMPLE_MS=500L, STALE_MS=5000L;
@@ -165,9 +165,10 @@ final class CameraMonitor {
         if(analyzer!=null) {analyzer.clear();analyzer=null;}
         lastSample=-1;
     }
-    void close() {
+    void close() {close(null);}
+    void close(Runnable released) {
         closed=true;desired=false;++generation;
         snapshot=new Snapshot("off");
-        worker.post(()->{release();thread.quitSafely();});
+        worker.post(()->{release();thread.quitSafely();if(released!=null)released.run();});
     }
 }
