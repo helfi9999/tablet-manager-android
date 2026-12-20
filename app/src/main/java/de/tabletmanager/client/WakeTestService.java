@@ -18,8 +18,9 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.widget.Toast;
+import java.lang.ref.WeakReference;
 
-/** Manual, time-limited screen-off camera compatibility test. No image storage or network. */
+/** User-enabled camera wake cycles and manual test. No image storage or network. */
 @SuppressWarnings("deprecation")
 public final class WakeTestService extends Service {
     private static final String CHANNEL="tablet-manager-wake-test", STOP="stop";
@@ -27,6 +28,9 @@ public final class WakeTestService extends Service {
     private static final int NOTICE=8766;
     private static boolean running;
     private static WakeTestService instance;
+    private static WeakReference<MainActivity> autoOwner=new WeakReference<>(null);
+    private boolean automatic,autoNotified;
+    private long timeout,awayAt=-1;
     private final Handler main=new Handler(Looper.getMainLooper());
     private CameraMonitor monitor;
     private PowerManager power;
@@ -34,6 +38,19 @@ public final class WakeTestService extends Service {
     private long started,offAt=-1,readyAt=-1,cameraLostAt=-1;
     private boolean finishing,stopped;
     static boolean running(){return running;}
+    static boolean automaticFor(MainActivity activity){return running&&autoOwner.get()==activity;}
+    static boolean launchAutomatic(MainActivity activity,int sensitivity,long timeout){
+        if(running)return false;
+        autoOwner=new WeakReference<>(activity);
+        if(launchInternal(activity,sensitivity,true,timeout))return true;
+        autoOwner.clear();
+        return false;
+    }
+    static void endAutomatic(MainActivity activity,boolean wake){
+        if(!automaticFor(activity))return;
+        if(instance!=null&&instance.automatic)instance.finish("Display eingeblendet",wake,false);
+        else autoOwner.clear(); // Cancel an in-flight start.
+    }
     static CameraMonitor.Snapshot snapshot(){
         return instance!=null&&instance.monitor!=null?instance.monitor.snapshot():new CameraMonitor.Snapshot("wakeTestStarting");
     }
@@ -52,9 +69,13 @@ public final class WakeTestService extends Service {
         return k!=null&&!k.isDeviceSecure()&&!k.isKeyguardLocked();
     }
     static boolean launch(Context c,int sensitivity){
+        return launchInternal(c,sensitivity,false,0);
+    }
+    private static boolean launchInternal(Context c,int sensitivity,boolean auto,long timeout){
         if(running)return false;
         running=true;
-        Intent intent=new Intent(c,WakeTestService.class).putExtra("sensitivity",sensitivity);
+        Intent intent=new Intent(c,WakeTestService.class).putExtra("sensitivity",sensitivity)
+            .putExtra("automatic",auto).putExtra("timeout",timeout);
         try{
             if(Build.VERSION.SDK_INT>=26)c.startForegroundService(intent);else c.startService(intent);
             return true;
@@ -63,28 +84,31 @@ public final class WakeTestService extends Service {
     @Override public IBinder onBind(Intent intent){return null;}
     @Override public int onStartCommand(Intent intent,int flags,int id){
         if(intent!=null&&STOP.equals(intent.getAction())){
-            finish("Test manuell beendet",false);
+            finish(automatic?"Kamera-Aufwecken manuell beendet":"Test manuell beendet",automatic,automatic);
             return START_NOT_STICKY;
         }
         if(instance==this)return START_NOT_STICKY;
         instance=this;
+        automatic=intent!=null&&intent.getBooleanExtra("automatic",false);
+        timeout=intent==null?0:intent.getLongExtra("timeout",0);
         // Start only from the user's visible Activity. Never auto-restart or start at boot.
         try{
             if(Build.VERSION.SDK_INT>=30)startForeground(NOTICE,notice("Kamera wird vorbereitet …"),ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA);
             else startForeground(NOTICE,notice("Kamera wird vorbereitet …"));
             power=(PowerManager)getSystemService(POWER_SERVICE);
             if(intent==null||power==null||!notificationsAllowed(this)||!noSecureLock(this)
+                ||(automatic&&(autoOwner.get()==null||!AutoSleepPolicy.validTimeout(timeout)))
                 ||checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
-                finish("Test nicht verfügbar: Kamera, Benachrichtigung oder Displaysperre prüfen",false);
+                finish("Kamera-Aufwecken nicht verfügbar: Einstellungen prüfen",false,automatic);
                 return START_NOT_STICKY;
             }
             cpu=power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"TabletManager:WakeTestCPU");
-            cpu.acquire(100000L);
+            cpu.acquire(automatic?AutoSleepPolicy.MAX_SLEEP_MS+timeout+60000L:100000L);
             started=SystemClock.elapsedRealtime();
             monitor=new CameraMonitor(at->main.post(()->motion(at)));
             monitor.configure(true,intent.getIntExtra("sensitivity",50));
             main.post(tick);
-        }catch(RuntimeException e){finish("Kameratest konnte nicht gestartet werden",false);}
+        }catch(RuntimeException e){finish("Kameradienst konnte nicht gestartet werden",false,automatic);}
         return START_NOT_STICKY;
     }
     private Notification notice(String message){
@@ -96,9 +120,10 @@ public final class WakeTestService extends Service {
         }else b=new Notification.Builder(this);
         PendingIntent stop=PendingIntent.getService(this,0,new Intent(this,WakeTestService.class).setAction(STOP),
             PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-        return b.setSmallIcon(android.R.drawable.ic_menu_camera).setContentTitle("Tablet Manager: Aufwecktest")
+        return b.setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setContentTitle(automatic?"Tablet Manager: Kamera-Aufwecken":"Tablet Manager: Aufwecktest")
             .setContentText(message).setOngoing(true).setOnlyAlertOnce(true)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel,"Test stoppen",stop).build();
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel,automatic?"Aufwecken stoppen":"Test stoppen",stop).build();
     }
     private final Runnable tick=new Runnable(){
         @Override public void run(){
@@ -106,6 +131,11 @@ public final class WakeTestService extends Service {
             long now=SystemClock.elapsedRealtime();
             boolean on=power.isInteractive();
             CameraMonitor.Snapshot s=monitor.snapshot();
+            if(automatic){
+                automaticTick(now,on,s);
+                if(!finishing)main.postDelayed(this,500L);
+                return;
+            }
             if(offAt<0){
                 if(!on){
                     if(readyAt<0){finish("Display zu früh ausgeschaltet; bitte erneut testen",true);return;}
@@ -129,40 +159,103 @@ public final class WakeTestService extends Service {
             main.postDelayed(this,500L);
         }
     };
+    private void automaticTick(long now,boolean on,CameraMonitor.Snapshot s){
+        MainActivity owner=autoOwner.get();
+        if(owner==null||!owner.autoSleepStillRequested()){
+            finish("Display-Aus beendet",false,false);return;
+        }
+        KeyguardManager keyguard=(KeyguardManager)getSystemService(KEYGUARD_SERVICE);
+        if(keyguard==null||keyguard.isDeviceSecure()||!notificationsAllowed(this)
+            ||checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
+            finish("Display-Aus beendet: Berechtigung oder Sperre geändert",!on,true);return;
+        }
+        if(on&&!owner.autoSleepForeground()){
+            if(awayAt<0)awayAt=now;
+            if(now-awayAt>=AutoSleepPolicy.PAUSE_GRACE_MS){
+                finish("App verlassen – Kamera-Aufwecken beendet",false,false);return;
+            }
+        }else awayAt=-1;
+        if(readyAt<0){
+            if(!on){finish("Display vor Kamerabereitschaft aus",true,true);return;}
+            if(s.active()&&owner.autoSleepReady()){
+                readyAt=now;
+                ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(NOTICE,
+                    notice("Kamera aktiv, Display darf automatisch ausgehen"));
+            }else if(now-started>=WakeTestPolicy.PREPARE_MS){
+                finish("Kamera nicht bereit: "+s.status,false,true);
+            }
+            return;
+        }
+        if(!on&&offAt<0)offAt=now;
+        if(on&&offAt>=0){finish("Display wieder eingeschaltet",false,false);return;}
+        if(!s.active()){
+            if(cameraLostAt<0)cameraLostAt=now;
+            if(now-cameraLostAt>=3000L){finish("Kamera liefert keine Bilder: "+s.status,!on,true);return;}
+        }else cameraLostAt=-1;
+        if(offAt<0&&now>=AutoSleepPolicy.offDeadline(readyAt,timeout)){
+            finish("Display ging nicht aus – Android-Bildschirmtimeout prüfen",false,true);return;
+        }
+        if(offAt>=0&&now-offAt>=AutoSleepPolicy.MAX_SLEEP_MS)
+            finish("Sicherheitslimit erreicht (12 Stunden)",true,false);
+    }
     private void motion(long at){
         if(finishing||monitor==null||!monitor.snapshot().active())return;
-        if(WakeTestPolicy.motionCanWake(offAt,at,SystemClock.elapsedRealtime(),power.isInteractive()))
+        long now=SystemClock.elapsedRealtime();
+        if(automatic){
+            boolean interactive=power.isInteractive();
+            // The first screen-off frame may arrive before the polling tick.
+            if(!interactive&&offAt<0)return;
+            long since=offAt>=0?offAt:readyAt;
+            if(AutoSleepPolicy.freshMotion(since,at,now))
+                finish("Kamerabewegung erkannt",!interactive,false);
+        }else if(WakeTestPolicy.motionCanWake(offAt,at,now,power.isInteractive()))
             finish("Bewegung bei ausgeschaltetem Display erkannt",true);
     }
-    private void finish(String reason,boolean wake){
+    private void finish(String reason,boolean wake){finish(reason,wake,false);}
+    private void finish(String reason,boolean wake,boolean failure){
         if(finishing)return;
         finishing=true;
         main.removeCallbacks(tick);
+        if(automatic){
+            MainActivity owner=autoOwner.get();
+            if(owner!=null)owner.autoSleepFinished(reason,failure);
+            autoNotified=true;
+        }
         if(wake&&power!=null&&!power.isInteractive()){
             try{
                 screen=power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK|PowerManager.ACQUIRE_CAUSES_WAKEUP,"TabletManager:WakeTestScreen");
                 screen.acquire(4000L);
             }catch(RuntimeException ignored){}
-            main.postDelayed(()->complete(reason+(power.isInteractive()?" – Display eingeschaltet":" – Aufwecken fehlgeschlagen")),1800L);
+            main.postDelayed(()->{
+                boolean woke=power.isInteractive();
+                String result=reason+(woke?" – Display eingeschaltet":" – Aufwecken fehlgeschlagen");
+                MainActivity owner=autoOwner.get();
+                if(automatic&&owner!=null)owner.autoSleepWakeResult(result,woke);
+                complete(result);
+            },1800L);
         }else complete(reason);
     }
     private void complete(String result){
-        getSharedPreferences(StartupPolicy.PREFS_NAME,MODE_PRIVATE).edit().putString(RESULT,result).apply();
-        Toast.makeText(this,result,Toast.LENGTH_LONG).show();
+        if(!automatic)getSharedPreferences(StartupPolicy.PREFS_NAME,MODE_PRIVATE).edit().putString(RESULT,result).apply();
+        if(!automatic||!result.equals("Display eingeblendet"))Toast.makeText(this,result,Toast.LENGTH_LONG).show();
         stopForeground(true);
         stopped=true;
         stopSelf();
     }
     @Override public void onDestroy(){
         main.removeCallbacksAndMessages(null);
-        if(!stopped)getSharedPreferences(StartupPolicy.PREFS_NAME,MODE_PRIVATE).edit().putString(RESULT,"Test abgebrochen").apply();
+        if(automatic&&!autoNotified){
+            MainActivity owner=autoOwner.get();
+            if(owner!=null)owner.autoSleepFinished("Kameradienst beendet",true);
+        }
+        if(!automatic&&!stopped)getSharedPreferences(StartupPolicy.PREFS_NAME,MODE_PRIVATE).edit().putString(RESULT,"Test abgebrochen").apply();
         if(cpu!=null&&cpu.isHeld())cpu.release();
         if(screen!=null&&screen.isHeld())screen.release();
         if(monitor!=null){
             CameraMonitor closing=monitor;
             monitor=null;
-            closing.close(()->new Handler(Looper.getMainLooper()).post(()->{instance=null;running=false;}));
-        }else{instance=null;running=false;}
+            closing.close(()->new Handler(Looper.getMainLooper()).post(()->{instance=null;running=false;autoOwner.clear();}));
+        }else{instance=null;running=false;autoOwner.clear();}
         super.onDestroy();
     }
 }

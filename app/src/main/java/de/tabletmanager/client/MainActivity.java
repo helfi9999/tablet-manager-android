@@ -24,6 +24,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
 import android.util.Base64;
 import android.view.Gravity;
@@ -59,7 +60,7 @@ import java.util.concurrent.TimeoutException;
 
 public final class MainActivity extends Activity {
     private static final int API_PORT = 8765;
-    private static final String VERSION = "0.3.3";
+    private static final String VERSION = "0.3.4";
     private static final int CAMERA_PERMISSION = 240;
     private static final int BOOT_NOTIFICATION_PERMISSION = 241;
     private SharedPreferences prefs;
@@ -76,6 +77,8 @@ public final class MainActivity extends Activity {
     private TextView cameraIndicator;
     private CameraMonitor cameraMonitor;
     private boolean wakeTestPreparing;
+    private boolean autoSleepRequested,autoSleepArmed,autoSleepBlocked;
+    private String autoSleepStatus="Bereit";
     private final Runnable resumeCameraAfterTest=()->refreshCamera();
     private TextToSpeech tts;
     private boolean ttsReady;
@@ -476,10 +479,29 @@ public final class MainActivity extends Activity {
         localWake.setText("Bei Bewegung direkt einblenden");
         localWake.setChecked(prefs.getBoolean("localWakeEnabled",false));
         localWake.setEnabled(cameraEnabled.isChecked());
-        cameraEnabled.setOnCheckedChangeListener((view,checked)->localWake.setEnabled(checked));
         content.addView(localWake);
-        content.addView(text("Die App blendet ihre schwarze Anzeige bei neuer Bewegung direkt ein, ohne auf ioBroker zu warten. Kein Aufwecken des physischen Android-Displays.",13));
-        content.addView(text("Die normale Kameraüberwachung läuft nur in der geöffneten App. Der separate, zeitlich begrenzte Aufwecktest ist die einzige Ausnahme. Es werden keine Bilder, Videos oder Audiodaten gespeichert oder übertragen. Nur relative Helligkeit und Bewegung werden an ioBroker gemeldet. Die Kamera kann den Stromverbrauch erhöhen.",13));
+        Switch physicalSleep=new Switch(this);
+        physicalSleep.setText("Display vollständig ausschalten (experimentell)");
+        physicalSleep.setChecked(prefs.getBoolean(AutoSleepPolicy.ENABLED,false));
+        physicalSleep.setEnabled(cameraEnabled.isChecked()&&localWake.isChecked());
+        cameraEnabled.setOnCheckedChangeListener((view,checked)->{
+            localWake.setEnabled(checked);
+            physicalSleep.setEnabled(checked&&localWake.isChecked());
+            if(!checked)physicalSleep.setChecked(false);
+        });
+        localWake.setOnCheckedChangeListener((view,checked)->{
+            physicalSleep.setEnabled(checked&&cameraEnabled.isChecked());
+            if(!checked)physicalSleep.setChecked(false);
+        });
+        content.addView(physicalSleep);
+        content.addView(text("Für fest installierte Tablets: Android-Bildschirmtimeout auf 15 Sekunden stellen, "
+            +"Displaysperre ohne PIN/Wischgeste und Benachrichtigungen erlauben. Die Kamera bleibt beim Display-Aus aktiv "
+            +"und kann das Gerät bei Bewegung aufwecken. Keine Speicherung von Bildern. "
+            +"Benachrichtigung zum Stoppen; hoher Stromverbrauch möglich. Bei Fehlern wird die VIS eingeblendet. "
+            +"Maximal 12 Stunden je Abschaltzyklus. Standard: aus.",13));
+        content.addView(text("Display-Aus-Status: "+autoSleepStatus+" · Android-Timeout: "+(screenTimeout()/1000)+" s",13));
+        content.addView(text("Die App blendet ihre schwarze Anzeige bei neuer Bewegung direkt ein, ohne auf ioBroker zu warten. Physisches Aufwecken ist nur mit der zusätzlichen Display-Aus-Option möglich.",13));
+        content.addView(text("Die normale Kameraüberwachung läuft nur in der geöffneten App. Ausnahmen: freiwilliger Aufwecktest und aktivierter Display-Aus-Modus mit sichtbarer Benachrichtigung. Es werden keine Bilder, Videos oder Audiodaten gespeichert oder übertragen. Nur relative Helligkeit und Bewegung werden an ioBroker gemeldet. Die Kamera kann den Stromverbrauch erhöhen.",13));
         content.addView(text("Bewegungsempfindlichkeit (1–100)",15));
         SeekBar sensitivity = new SeekBar(this);
         sensitivity.setMax(99);
@@ -542,7 +564,11 @@ public final class MainActivity extends Activity {
             boolean bootWasEnabled=prefs.getBoolean(StartupPolicy.AUTO_START,false);
             boolean recoveryWasEnabled=prefs.getBoolean(VisRecoveryPolicy.ENABLED,false);
             String previousStartAddress=prefs.getString("startUrl","");
-            prefs.edit().putBoolean(StartupPolicy.AUTO_START,bootStart.isChecked())
+            boolean usePhysicalSleep=physicalSleep.isChecked()&&cameraEnabled.isChecked()&&localWake.isChecked();
+            autoSleepBlocked=false;
+            autoSleepStatus="Bereit";
+            prefs.edit().putBoolean(AutoSleepPolicy.ENABLED,usePhysicalSleep)
+                .putBoolean(StartupPolicy.AUTO_START,bootStart.isChecked())
                 .putBoolean(StartupPolicy.FULLSCREEN,startFullscreen.isChecked())
                 .putBoolean(VisRecoveryPolicy.ENABLED,recoverVis.isChecked())
                 .putString("startUrl", address).putBoolean("apiEnabled", enabled.isChecked())
@@ -561,7 +587,7 @@ public final class MainActivity extends Activity {
             if(NavigationPolicy.loadOnSave(previousStartAddress,address,isWebUrl(address)))web.loadUrl(address);
             refreshHomeButton();
             if(!bootStart.isChecked())BootReceiver.cancelNotification(this);
-            requestBootNotification=bootStart.isChecked()&&!bootWasEnabled&&Build.VERSION.SDK_INT>=33&&
+            requestBootNotification=((bootStart.isChecked()&&!bootWasEnabled)||usePhysicalSleep)&&Build.VERSION.SDK_INT>=33&&
                 checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED;
             if (enabled.isChecked()) startApi(); else stopApi();
             dialog.dismiss();
@@ -697,8 +723,19 @@ public final class MainActivity extends Activity {
         return null;
     }
 
+    private boolean screenInteractive(){
+        PowerManager p=(PowerManager)getSystemService(POWER_SERVICE);
+        return p==null||p.isInteractive();
+    }
+
+    private boolean apiAvailable(){
+        android.app.KeyguardManager k=(android.app.KeyguardManager)getSystemService(KEYGUARD_SERVICE);
+        return resumed||AutoSleepPolicy.canUseSleepingApi(autoSleepArmed,WakeTestService.automaticFor(this),
+            screenInteractive(),k==null||k.isDeviceSecure());
+    }
+
     private void startApi() {
-        if (!resumed) return;
+        if (!apiAvailable()) return;
         InetAddress address = wifiAddress();
         if (api != null && address != null && address.equals(boundAddress)) return;
         if (apiStarting && address != null && address.equals(startingAddress)) return;
@@ -716,7 +753,7 @@ public final class MainActivity extends Activity {
             try {
                 LocalApiServer listener = new LocalApiServer(address, API_PORT, secret, new LocalApiServer.Handler() {
                     private void checkActive() {
-                        if (!resumed || generation != apiGeneration) throw new IllegalStateException("API stopped");
+                        if (!apiAvailable() || generation != apiGeneration) throw new IllegalStateException("API stopped");
                     }
                     @Override public String status() throws Exception {
                         return onUi(() -> { checkActive(); return deviceStatus(); });
@@ -726,7 +763,7 @@ public final class MainActivity extends Activity {
                     }
                 });
                 runOnUiThread(() -> {
-                    if (!resumed || generation != apiGeneration) listener.close();
+                    if (!apiAvailable() || generation != apiGeneration) listener.close();
                     else {
                         apiStarting=false;
                         startingAddress=null;
@@ -760,6 +797,67 @@ public final class MainActivity extends Activity {
     private CameraMonitor.Snapshot cameraSnapshot(){
         if(WakeTestService.running())return WakeTestService.snapshot();
         return cameraMonitor==null?new CameraMonitor.Snapshot("off"):cameraMonitor.snapshot();
+    }
+
+    private long screenTimeout(){
+        try{return Settings.System.getInt(getContentResolver(),Settings.System.SCREEN_OFF_TIMEOUT,30000);}
+        catch(RuntimeException e){return -1;}
+    }
+    boolean autoSleepStillRequested(){return !destroyed&&autoSleepRequested&&blanked;}
+    boolean autoSleepForeground(){return resumed&&hasWindowFocus();}
+    boolean autoSleepReady(){
+        if(!autoSleepStillRequested()||!autoSleepForeground())return false;
+        autoSleepArmed=true;
+        autoSleepStatus="Kamera bereit, warte auf Android-Bildschirmtimeout";
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        return true;
+    }
+    void autoSleepFinished(String reason,boolean failed){
+        if(destroyed)return;
+        autoSleepRequested=false;
+        autoSleepArmed=false;
+        autoSleepStatus=reason;
+        autoSleepBlocked|=failed;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        applyBlankView(false);
+        // Give any in-flight authenticated wake command time to send its response.
+        // The API request guard already denies access once this off cycle has ended.
+        if(!resumed)networkHandler.postDelayed(()->{if(!resumed&&!autoSleepArmed)stopApi();},2000L);
+        refreshCamera();
+    }
+    void autoSleepWakeResult(String reason,boolean woke){
+        if(!destroyed){
+            autoSleepStatus=reason;
+            if(!woke)autoSleepBlocked=true;
+        }
+    }
+    private void startAutoSleep(){
+        if(autoSleepBlocked||wakeTestPreparing||WakeTestService.running())return;
+        long timeout=screenTimeout();
+        if(!AutoSleepPolicy.canStart(prefs.getBoolean(AutoSleepPolicy.ENABLED,false),
+                autoSleepForeground()&&!settingsOpen&&!webDisplayDialogOpen,
+                prefs.getBoolean("cameraEnabled",false),prefs.getBoolean("localWakeEnabled",false),
+                WakeTestService.notificationsAllowed(this)&&checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED,
+                WakeTestService.noSecureLock(this),timeout)){
+            autoSleepStatus="Schwarzbild – Display-Aus-Voraussetzungen nicht erfüllt";
+            return;
+        }
+        autoSleepRequested=true;
+        autoSleepStatus="Kamera wird vorbereitet";
+        wakeTestPreparing=true;
+        CameraMonitor closing=cameraMonitor;
+        cameraMonitor=null;
+        Runnable launch=()->runOnUiThread(()->{
+            wakeTestPreparing=false;
+            if(destroyed)return;
+            if(!autoSleepStillRequested()||!autoSleepForeground()){
+                autoSleepRequested=false;
+            }else if(!WakeTestService.launchAutomatic(this,prefs.getInt("cameraSensitivity",50),timeout)){
+                autoSleepFinished("Display-Aus-Dienst konnte nicht starten",true);
+            }
+            refreshCamera();
+        });
+        if(closing!=null)closing.close(launch);else launch.run();
     }
 
     private void startWakeTest(){
@@ -936,13 +1034,14 @@ public final class MainActivity extends Activity {
             refreshCamera();
             maybeRequestBootNotification();
         } else if(code==BOOT_NOTIFICATION_PERMISSION&&(results.length==0||results[0]!=PackageManager.PERMISSION_GRANTED)) {
-            Toast.makeText(this,"Start-Hinweis benötigt Benachrichtigungen. In Android-Einstellungen freigeben, falls gewünscht.",Toast.LENGTH_LONG).show();
+            Toast.makeText(this,"Start-Hinweis und Display-Aus benötigen Benachrichtigungen. In Android-Einstellungen freigeben, falls gewünscht.",Toast.LENGTH_LONG).show();
         }
     }
 
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        if(autoSleepArmed&&screenInteractive())WakeTestService.endAutomatic(this,false);
         applyWindowBrightness();
         refreshCamera();
         BootReceiver.cancelNotification(this);
@@ -956,16 +1055,33 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPause() {
         super.onPause();
-        // Alpha: deliberately do not offer device control once the client is no longer foreground.
         resumed = false;
         visRecovery.invalidateProbe();
         networkHandler.removeCallbacks(networkWatch);
-        refreshCamera();
-        stopApi();
+        if(!autoSleepArmed){
+            if(autoSleepRequested){
+                autoSleepRequested=false;
+                WakeTestService.endAutomatic(this,false);
+            }
+            refreshCamera();
+            stopApi();
+        }
+        // During our own armed display-off cycle the authenticated API is kept bound.
+        // Its request guard denies access when another app is foreground and the display is on.
+        // The camera service ends the cycle when the user leaves the app.
+    }
+    @Override protected void onUserLeaveHint(){
+        super.onUserLeaveHint();
+        if(autoSleepRequested){
+            autoSleepRequested=false;
+            WakeTestService.endAutomatic(this,false);
+            autoSleepFinished("App verlassen",false);
+        }
     }
 
     @Override protected void onDestroy() {
         destroyed=true;
+        WakeTestService.endAutomatic(this,false);
         networkHandler.removeCallbacks(resumeCameraAfterTest);
         visRecovery.invalidateProbe();
         networkHandler.removeCallbacks(networkWatch);
@@ -1029,6 +1145,17 @@ public final class MainActivity extends Activity {
                 blankedAt,eventAt,SystemClock.elapsedRealtime())) setBlank(false);
     }
     private void setBlank(boolean value) {
+        boolean entering=value&&!blanked;
+        if(!value){
+            autoSleepRequested=false;
+            autoSleepArmed=false;
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            WakeTestService.endAutomatic(this,!screenInteractive());
+        }
+        applyBlankView(value);
+        if(entering&&prefs.getBoolean(AutoSleepPolicy.ENABLED,false))startAutoSleep();
+    }
+    private void applyBlankView(boolean value) {
         if(value&&!blanked)blankedAt=SystemClock.elapsedRealtime();
         else if(!value)blankedAt=-1;
         blanked = value;
@@ -1078,6 +1205,9 @@ public final class MainActivity extends Activity {
         data.put("fullscreen",fullscreen);
         data.put("brightness", brightness);
         data.put("blanked", blanked);
+        data.put("physicalSleepEnabled",prefs.getBoolean(AutoSleepPolicy.ENABLED,false));
+        data.put("physicalSleepArmed",autoSleepArmed);
+        data.put("physicalSleepStatus",autoSleepStatus);
         CameraMonitor.Snapshot camera = cameraSnapshot();
         boolean allowed = prefs.getBoolean("cameraEnabled",false) &&
             checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED;
@@ -1158,6 +1288,8 @@ public final class MainActivity extends Activity {
         catch (JSONException e) { throw new LocalApiServer.BadRequest("Invalid JSON"); }
         String id = command.optString("command", "");
         Object value = command.opt("value");
+        if(!resumed&&!AutoSleepPolicy.sleepingCommandAllowed(id))
+            throw new LocalApiServer.BadRequest("Command unavailable while display is asleep");
         switch (id) {
             case "settings.apply":
                 applyRemoteSettings(value);

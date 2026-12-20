@@ -8,6 +8,14 @@ Android client for [ioBroker.tablet-manager](https://github.com/helfi9999/ioBrok
 
 [Signed APK releases](https://github.com/helfi9999/tablet-manager-android/releases). Existing installations up to 0.3.0 must first receive signed bridge version 0.3.1 from the [old repository](https://github.com/helfi9999/ioBroker.tablet-manager/releases). Keep the existing app installed. Package ID `de.tabletmanager.client` and signing key must remain unchanged. Version 0.3.1 (code 13) changes the update repository only.
 
+### 0.3.4 (code 16) – optional physical display sleep (experimental)
+
+- Default operation remains the black overlay. Enable the front camera, local wake and **Display vollständig ausschalten (experimentell)** separately on the target tablet. Enable notifications. Set Android's own screen timeout to 15 seconds (not the adapter's inactivity delay). For a physically secured dedicated dashboard only, set the lock screen to None if appropriate. No device administrator or system-settings write permission is added.
+- On the first `display.blank=true` command, the app shows the black overlay, starts the visible foreground camera service, checks for frames, then releases its own keep-screen-on flag. Android controls when the hardware sleeps; the timeout is not a guaranteed 15 seconds after the command. Disable Android's stay-awake-while-charging or screen saver options if they prevent physical sleep.
+- Motion, the power button, or an authenticated `display.blank=false` command returns to the previous VIS, subject to firmware/network availability. While intentionally asleep, the existing authenticated private-WLAN API remains bound for status, blank and brightness only; other commands require the app in the foreground. Normal background restrictions remain. The service and partial wake lock run only during that cycle, with a notification stop action, no recording or image transmission, and a 12-hour maximum per cycle. The camera uses power even with the display off.
+- If the camera fails, permissions change, or the timeout does not work, the app attempts to show VIS and disables physical sleep until the settings are saved again or the app restarts. The power button remains the fallback. Inspect **Display-Aus-Status** in device settings. Wi-Fi can become unavailable during sleep. This feature needs testing on the target firmware.
+- The APK is an experimental update. Review the Play Protect classification before production distribution; do not disable Play Protect.
+
 ### 0.3.3 (code 15) – experimental compatibility test
 
 - Manual, opt-in camera wake test for tablets whose LCD backlight remains bright with the normal black overlay. Normal operation is unchanged. No administrator access, automatic screen-off or boot activation.
