@@ -24,28 +24,31 @@ final class LocalApiServer implements Closeable {
     private final Handler handler;
     private volatile boolean running = true;
     private volatile Socket current;
+    private volatile long clientStarted;
+    private final Thread worker;
 
     LocalApiServer(InetAddress wifiAddress, int port, String token, Handler handler) throws IOException {
         if (token == null || token.length() < 32) throw new IllegalArgumentException("Invalid API token");
         expectedToken = ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
         this.handler = handler;
         server = new ServerSocket();
-        try { server.bind(new InetSocketAddress(wifiAddress, port), 8); }
+        try { server.setReuseAddress(true); server.bind(new InetSocketAddress(wifiAddress, port), 8); }
         catch (IOException e) { server.close(); throw e; }
-        Thread thread = new Thread(this::serve, "tablet-manager-http");
-        thread.setDaemon(true);
-        thread.start();
+        worker = new Thread(this::serve, "tablet-manager-http");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     private void serve() {
         while (running) {
             try (Socket client = server.accept()) {
                 current = client;
+                clientStarted=System.nanoTime();
                 client.setSoTimeout(2000);
                 handle(client.getInputStream(), client.getOutputStream(), expectedToken, handler);
             } catch (IOException ignored) {
                 // A disconnected/malformed client must not stop the listener or expose a token.
-            } finally { current = null; }
+            } finally { clientStarted=0;current = null; }
         }
     }
 
@@ -147,6 +150,11 @@ final class LocalApiServer implements Closeable {
         } catch (Exception e) {
             reply(out, 500, "{\"ok\":false,\"error\":\"Device operation failed\"}");
         }
+    }
+
+    boolean healthy(){
+        return running&&!server.isClosed()&&worker.isAlive()
+            &&DiagnosticPolicy.clientHealthy(clientStarted,System.nanoTime());
     }
 
     @Override public void close() {

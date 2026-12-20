@@ -60,7 +60,7 @@ import java.util.concurrent.TimeoutException;
 
 public final class MainActivity extends Activity {
     private static final int API_PORT = 8765;
-    private static final String VERSION = "0.3.4";
+    private static final String VERSION = "0.3.5";
     private static final int CAMERA_PERMISSION = 240;
     private static final int BOOT_NOTIFICATION_PERMISSION = 241;
     private SharedPreferences prefs;
@@ -92,6 +92,10 @@ public final class MainActivity extends Activity {
     private boolean resumed;
     private int apiGeneration;
     private boolean apiStarting;
+    private long apiStartedAt=-1L;
+    private String apiHealth="idle",diagnosticCameraState="",diagnosticVisState="";
+    private long lastBindErrorAt=-1;
+    private Boolean diagnosticWifi;
     private InetAddress startingAddress;
     private String pendingBootUrl;
     private final VisRecoveryPolicy visRecovery=new VisRecoveryPolicy();
@@ -113,16 +117,21 @@ public final class MainActivity extends Activity {
     private final Handler networkHandler=new Handler(Looper.getMainLooper());
     private final Runnable networkWatch=new Runnable() {
         @Override public void run() {
-            if(!resumed)return;
-            retryConnectivity();
-            checkVisRecovery();
-            maybeCheckUpdate(false);
+            if(destroyed||(!resumed&&!autoSleepArmed))return;
+            if(resumed){
+                retryConnectivity();
+                checkVisRecovery();
+                maybeCheckUpdate(false);
+            }else if(apiAvailable()&&prefs.getBoolean("apiEnabled",false))startApi();
+            recordHealthChanges();
             networkHandler.postDelayed(this,5000L);
         }
     };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        ClientDiagnostics.init(this);
+        ClientDiagnostics.record("Activity created; version "+VERSION);
         prefs = getSharedPreferences(StartupPolicy.PREFS_NAME, MODE_PRIVATE);
         token = prefs.getString("token", "");
         if (!TokenPolicy.valid(token)) {
@@ -235,6 +244,7 @@ public final class MainActivity extends Activity {
                 if(request.isForMainFrame()) {
                     recoveryLoadingUntil=0;
                     int code=error.getErrorCode();
+                    ClientDiagnostics.record("VIS main frame error code="+code);
                     boolean transientError=code==ERROR_HOST_LOOKUP||code==ERROR_CONNECT||
                         code==ERROR_TIMEOUT||code==ERROR_IO||code==ERROR_UNKNOWN;
                     visRecovery.mainError(request.getUrl().toString(),transientError?
@@ -245,6 +255,7 @@ public final class MainActivity extends Activity {
                 super.onReceivedHttpError(view,request,error);
                 if(request.isForMainFrame()) {
                     recoveryLoadingUntil=0;
+                    ClientDiagnostics.record("VIS main frame HTTP status="+error.getStatusCode());
                     visRecovery.mainError(request.getUrl().toString(),VisRecoveryPolicy.httpResult(error.getStatusCode()));
                 }
             }
@@ -537,6 +548,7 @@ public final class MainActivity extends Activity {
             if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Tablet Manager API-Token", token));
             Toast.makeText(this, "Token kopiert – vertraulich behandeln", Toast.LENGTH_SHORT).show();
         }));
+        content.addView(button("Lokales Diagnoseprotokoll",v->showDiagnostics()));
         content.addView(text("Die API verwendet HTTP über WLAN. Keine Portfreigaben ins Internet; nur im geschützten Netz nutzen. Vollbild ist kein gesperrter Kiosk-Modus.", 13));
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Geräteeinstellungen").setView(scroll)
             .setNegativeButton("Abbrechen", null).setPositiveButton("Speichern", null).create();
@@ -602,6 +614,41 @@ public final class MainActivity extends Activity {
         dialog.show();
     }
 
+    private void showDiagnostics(){
+        String details=ClientDiagnostics.history();
+        ScrollView scroll=new ScrollView(this);
+        TextView log=text(details.isEmpty()?"Noch keine Einträge":details,12);
+        log.setTextIsSelectable(true);
+        log.setPadding(dp(16),dp(8),dp(16),dp(8));
+        scroll.addView(log);
+        new AlertDialog.Builder(this).setTitle("Lokales Diagnoseprotokoll")
+            .setView(scroll).setNegativeButton("Schließen",null)
+            .setNeutralButton("Löschen",(d,w)->ClientDiagnostics.clear())
+            .setPositiveButton("Kopieren",(d,w)->{
+                ClipboardManager cm=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+                if(cm!=null)cm.setPrimaryClip(ClipData.newPlainText("Tablet Manager Diagnostic",details));
+                Toast.makeText(this,"Diagnose kopiert",Toast.LENGTH_SHORT).show();
+            }).show();
+    }
+    private void recordHealthChanges(){
+        boolean wifi=wifiAddress()!=null;
+        if(diagnosticWifi==null||diagnosticWifi!=wifi){
+            diagnosticWifi=wifi;ClientDiagnostics.record(wifi?"Private Wi-Fi available":"Private Wi-Fi unavailable");
+        }
+        String camera=cameraSnapshot().status;
+        if(!camera.equals(diagnosticCameraState)){
+            diagnosticCameraState=camera;ClientDiagnostics.record("Camera "+camera);
+        }
+        String vis=visRecovery.status();
+        if(!vis.equals(diagnosticVisState)){
+            diagnosticVisState=vis;ClientDiagnostics.record("VIS recovery "+vis);
+        }
+    }
+    private void apiHealth(String next){
+        if(!next.equals(apiHealth)){
+            apiHealth=next;ClientDiagnostics.record("REST "+next);
+        }
+    }
     private boolean updateAvailable() {
         return "available".equals(updateStatus)&&UpdatePolicy.validVersion(latestVersion)
             &&UpdatePolicy.compare(latestVersion,VERSION)>0;
@@ -735,25 +782,32 @@ public final class MainActivity extends Activity {
     }
 
     private void startApi() {
-        if (!apiAvailable()) return;
+        if (!apiAvailable()||!prefs.getBoolean("apiEnabled",false)) return;
         InetAddress address = wifiAddress();
-        if (api != null && address != null && address.equals(boundAddress)) return;
-        if (apiStarting && address != null && address.equals(startingAddress)) return;
-        stopApi();
+        if (api != null && address != null && address.equals(boundAddress) && api.healthy()) return;
+        if (apiStarting && address != null && address.equals(startingAddress)
+            && DiagnosticPolicy.setupFresh(apiStartedAt,SystemClock.elapsedRealtime())) return;
+        if(api!=null&&!api.healthy())ClientDiagnostics.record("REST watchdog restarting unhealthy listener");
+        if(apiStarting)ClientDiagnostics.record("REST watchdog replacing incomplete setup");
+        if(api!=null||apiStarting)stopApi();
         if (address == null) {
+            apiHealth("waiting for private Wi-Fi");
             statusLabel.setText("REST-Steuerung aus: privates WLAN nicht verfügbar");
             return;
         }
         apiStarting=true;
+        apiStartedAt=SystemClock.elapsedRealtime();
         startingAddress=address;
-        final int generation = apiGeneration;
+        if(!"bind failed".equals(apiHealth))apiHealth("starting");
+        final int generation = ++apiGeneration;
         final String secret = token;
         statusLabel.setText("REST-Steuerung wird gestartet …");
         new Thread(() -> {
             try {
                 LocalApiServer listener = new LocalApiServer(address, API_PORT, secret, new LocalApiServer.Handler() {
                     private void checkActive() {
-                        if (!apiAvailable() || generation != apiGeneration) throw new IllegalStateException("API stopped");
+                        if (!apiAvailable() || !prefs.getBoolean("apiEnabled",false) || generation != apiGeneration)
+                            throw new IllegalStateException("API stopped");
                     }
                     @Override public String status() throws Exception {
                         return onUi(() -> { checkActive(); return deviceStatus(); });
@@ -763,12 +817,19 @@ public final class MainActivity extends Activity {
                     }
                 });
                 runOnUiThread(() -> {
-                    if (!apiAvailable() || generation != apiGeneration) listener.close();
-                    else {
+                    if (!apiAvailable() || !prefs.getBoolean("apiEnabled",false) || generation != apiGeneration){
+                        listener.close();
+                        if(generation==apiGeneration){
+                            apiStarting=false;apiStartedAt=-1;startingAddress=null;
+                            apiHealth("setup cancelled");
+                        }
+                    }else {
                         apiStarting=false;
+                        apiStartedAt=-1;
                         startingAddress=null;
                         api = listener;
                         boundAddress = address;
+                        apiHealth("listening");
                         statusLabel.setText("REST-Steuerung aktiv · " + address.getHostAddress() + ":" + API_PORT);
                     }
                 });
@@ -776,7 +837,14 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (generation == apiGeneration) {
                         apiStarting=false;
+                        apiStartedAt=-1;
                         startingAddress=null;
+                        long now=SystemClock.elapsedRealtime();
+                        if(lastBindErrorAt<0||now-lastBindErrorAt>=60000L){
+                            lastBindErrorAt=now;
+                            ClientDiagnostics.exception("REST bind failed",e);
+                        }
+                        apiHealth("bind failed");
                         statusLabel.setText("REST-Steuerung konnte nicht gestartet werden (Port/WLAN prüfen)");
                     }
                 });
@@ -787,10 +855,12 @@ public final class MainActivity extends Activity {
     private void stopApi() {
         apiGeneration++;
         apiStarting=false;
+        apiStartedAt=-1;
         startingAddress=null;
         if (api != null) api.close();
         api = null;
         boundAddress = null;
+        apiHealth("stopped");
         if (statusLabel != null) statusLabel.setText("Lokale Steuerung aus");
     }
 
@@ -808,6 +878,7 @@ public final class MainActivity extends Activity {
     boolean autoSleepReady(){
         if(!autoSleepStillRequested()||!autoSleepForeground())return false;
         autoSleepArmed=true;
+        ClientDiagnostics.record("Auto sleep armed");
         autoSleepStatus="Kamera bereit, warte auf Android-Bildschirmtimeout";
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         return true;
@@ -818,6 +889,7 @@ public final class MainActivity extends Activity {
         autoSleepArmed=false;
         autoSleepStatus=reason;
         autoSleepBlocked|=failed;
+        ClientDiagnostics.record("Auto sleep ended "+(failed?"failure: ":"")+reason);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyBlankView(false);
         // Give any in-flight authenticated wake command time to send its response.
@@ -844,6 +916,7 @@ public final class MainActivity extends Activity {
         }
         autoSleepRequested=true;
         autoSleepStatus="Kamera wird vorbereitet";
+        ClientDiagnostics.record("Auto sleep preparing camera");
         wakeTestPreparing=true;
         CameraMonitor closing=cameraMonitor;
         cameraMonitor=null;
@@ -1040,6 +1113,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        ClientDiagnostics.record("Activity resumed");
         resumed = true;
         if(autoSleepArmed&&screenInteractive())WakeTestService.endAutomatic(this,false);
         applyWindowBrightness();
@@ -1055,6 +1129,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPause() {
         super.onPause();
+        ClientDiagnostics.record("Activity paused; armed="+autoSleepArmed+" interactive="+screenInteractive());
         resumed = false;
         visRecovery.invalidateProbe();
         networkHandler.removeCallbacks(networkWatch);
@@ -1065,13 +1140,18 @@ public final class MainActivity extends Activity {
             }
             refreshCamera();
             stopApi();
-        }
+        }else networkHandler.postDelayed(networkWatch,5000L);
         // During our own armed display-off cycle the authenticated API is kept bound.
         // Its request guard denies access when another app is foreground and the display is on.
         // The camera service ends the cycle when the user leaves the app.
     }
+    @Override protected void onStop(){
+        super.onStop();
+        ClientDiagnostics.record("Activity stopped");
+    }
     @Override protected void onUserLeaveHint(){
         super.onUserLeaveHint();
+        ClientDiagnostics.record("User leave hint");
         if(autoSleepRequested){
             autoSleepRequested=false;
             WakeTestService.endAutomatic(this,false);
@@ -1081,6 +1161,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         destroyed=true;
+        ClientDiagnostics.record("Activity destroyed; finishing="+isFinishing());
         WakeTestService.endAutomatic(this,false);
         networkHandler.removeCallbacks(resumeCameraAfterTest);
         visRecovery.invalidateProbe();
@@ -1096,7 +1177,7 @@ public final class MainActivity extends Activity {
         FutureTask<T> task = new FutureTask<>(action);
         runOnUiThread(task);
         try { return task.get(3, TimeUnit.SECONDS); }
-        catch (TimeoutException e) { task.cancel(false); throw e; }
+        catch (TimeoutException e) { task.cancel(false); ClientDiagnostics.record("REST main-thread timeout"); throw e; }
         catch (ExecutionException e) {
             if (e.getCause() instanceof Exception) throw (Exception)e.getCause();
             throw e;

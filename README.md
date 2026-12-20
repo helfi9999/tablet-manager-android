@@ -8,6 +8,14 @@ Android client for [ioBroker.tablet-manager](https://github.com/helfi9999/ioBrok
 
 [Signed APK releases](https://github.com/helfi9999/tablet-manager-android/releases). Existing installations up to 0.3.0 must first receive signed bridge version 0.3.1 from the [old repository](https://github.com/helfi9999/ioBroker.tablet-manager/releases). Keep the existing app installed. Package ID `de.tabletmanager.client` and signing key must remain unchanged. Version 0.3.1 (code 13) changes the update repository only.
 
+### 0.3.5 (code 17) – reliability diagnostics (experimental)
+
+- Retry the authenticated, private-Wi-Fi REST listener every five seconds when the client is visible or during an explicitly armed screen-off cycle. Detect a closed, stalled or failed listener and rebuild it; discard stale setup attempts. No remote control is enabled for unrelated background use.
+- **Geräteeinstellungen → Lokales Diagnoseprotokoll** shows up to 100 locally retained events, including Activity transitions, camera service state, Wi-Fi availability, REST listener health, VIS error codes and, on Android 11+, recent Android-reported process exit reasons. Copy or clear the log locally. No token, VIS address, request content or camera image is logged or transmitted. Android may not report every cause of a process exit.
+- Crash records contain the exception type and app code location when possible. The Android crash handler still runs normally. A terminated process is not automatically relaunched, and OEM background restrictions can still interrupt the client.
+- Camera service check failures are handled with a fallback and logged. Normal and physical screen-off modes and permission requirements remain unchanged. No new permissions. Long-range motion detection is unchanged pending diagnosis.
+- This is a private test build while the Play Protect classification is being reviewed.
+
 ### 0.3.4 (code 16) – optional physical display sleep (experimental)
 
 - Default operation remains the black overlay. Enable the front camera, local wake and **Display vollständig ausschalten (experimentell)** separately on the target tablet. Enable notifications. Set Android's own screen timeout to 15 seconds (not the adapter's inactivity delay). For a physically secured dedicated dashboard only, set the lock screen to None if appropriate. No device administrator or system-settings write permission is added.

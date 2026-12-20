@@ -90,6 +90,7 @@ public final class WakeTestService extends Service {
         if(instance==this)return START_NOT_STICKY;
         instance=this;
         automatic=intent!=null&&intent.getBooleanExtra("automatic",false);
+        ClientDiagnostics.record("Camera foreground service starting; automatic="+automatic);
         timeout=intent==null?0:intent.getLongExtra("timeout",0);
         // Start only from the user's visible Activity. Never auto-restart or start at boot.
         try{
@@ -108,7 +109,10 @@ public final class WakeTestService extends Service {
             monitor=new CameraMonitor(at->main.post(()->motion(at)));
             monitor.configure(true,intent.getIntExtra("sensitivity",50));
             main.post(tick);
-        }catch(RuntimeException e){finish("Kameradienst konnte nicht gestartet werden",false,automatic);}
+        }catch(RuntimeException e){
+            ClientDiagnostics.exception("Camera foreground service startup failed",e);
+            finish("Kameradienst konnte nicht gestartet werden",false,automatic);
+        }
         return START_NOT_STICKY;
     }
     private Notification notice(String message){
@@ -127,6 +131,14 @@ public final class WakeTestService extends Service {
     }
     private final Runnable tick=new Runnable(){
         @Override public void run(){
+            try{check();}
+            catch(RuntimeException e){
+                ClientDiagnostics.exception("Camera foreground service check failed",e);
+                if(!finishing)finish("Kameradienst-Fehler",automatic&&power!=null&&!power.isInteractive(),automatic);
+                else stopSelf();
+            }
+        }
+        private void check(){
             if(finishing||monitor==null)return;
             long now=SystemClock.elapsedRealtime();
             boolean on=power.isInteractive();
@@ -186,7 +198,10 @@ public final class WakeTestService extends Service {
             }
             return;
         }
-        if(!on&&offAt<0)offAt=now;
+        if(!on&&offAt<0){
+            offAt=now;
+            ClientDiagnostics.record("Auto sleep: physical display off");
+        }
         if(on&&offAt>=0){finish("Display wieder eingeschaltet",false,false);return;}
         if(!s.active()){
             if(cameraLostAt<0)cameraLostAt=now;
@@ -215,10 +230,12 @@ public final class WakeTestService extends Service {
     private void finish(String reason,boolean wake,boolean failure){
         if(finishing)return;
         finishing=true;
+        ClientDiagnostics.record("Camera foreground service ending; wake="+wake+" failure="+failure);
         main.removeCallbacks(tick);
         if(automatic){
             MainActivity owner=autoOwner.get();
-            if(owner!=null)owner.autoSleepFinished(reason,failure);
+            try{if(owner!=null)owner.autoSleepFinished(reason,failure);}
+            catch(RuntimeException e){ClientDiagnostics.exception("Auto sleep finish callback failed",e);}
             autoNotified=true;
         }
         if(wake&&power!=null&&!power.isInteractive()){
@@ -230,23 +247,27 @@ public final class WakeTestService extends Service {
                 boolean woke=power.isInteractive();
                 String result=reason+(woke?" – Display eingeschaltet":" – Aufwecken fehlgeschlagen");
                 MainActivity owner=autoOwner.get();
-                if(automatic&&owner!=null)owner.autoSleepWakeResult(result,woke);
-                complete(result);
+                try{if(automatic&&owner!=null)owner.autoSleepWakeResult(result,woke);}
+                finally{complete(result);}
             },1800L);
         }else complete(reason);
     }
     private void complete(String result){
-        if(!automatic)getSharedPreferences(StartupPolicy.PREFS_NAME,MODE_PRIVATE).edit().putString(RESULT,result).apply();
-        if(!automatic||!result.equals("Display eingeblendet"))Toast.makeText(this,result,Toast.LENGTH_LONG).show();
-        stopForeground(true);
-        stopped=true;
-        stopSelf();
+        try{
+            if(!automatic)getSharedPreferences(StartupPolicy.PREFS_NAME,MODE_PRIVATE).edit().putString(RESULT,result).apply();
+            if(!automatic||!result.equals("Display eingeblendet"))Toast.makeText(this,result,Toast.LENGTH_LONG).show();
+        }finally{
+            try{stopForeground(true);}
+            finally{stopped=true;stopSelf();}
+        }
     }
     @Override public void onDestroy(){
         main.removeCallbacksAndMessages(null);
+        ClientDiagnostics.record("Camera foreground service destroyed; normal="+stopped);
         if(automatic&&!autoNotified){
             MainActivity owner=autoOwner.get();
-            if(owner!=null)owner.autoSleepFinished("Kameradienst beendet",true);
+            try{if(owner!=null)owner.autoSleepFinished("Kameradienst beendet",true);}
+            catch(RuntimeException e){ClientDiagnostics.exception("Auto sleep destroy callback failed",e);}
         }
         if(!automatic&&!stopped)getSharedPreferences(StartupPolicy.PREFS_NAME,MODE_PRIVATE).edit().putString(RESULT,"Test abgebrochen").apply();
         if(cpu!=null&&cpu.isHeld())cpu.release();

@@ -161,7 +161,10 @@ final class CameraMonitor {
             try {c.stopPreview();}catch(RuntimeException ignored){}
             try {c.release();}catch(RuntimeException ignored){}
         }
-        if(texture!=null) {texture.release();texture=null;}
+        if(texture!=null) {
+            try{texture.release();}catch(RuntimeException ignored){}
+            texture=null;
+        }
         if(analyzer!=null) {analyzer.clear();analyzer=null;}
         lastSample=-1;
     }
@@ -169,6 +172,8 @@ final class CameraMonitor {
     void close(Runnable released) {
         closed=true;desired=false;++generation;
         snapshot=new Snapshot("off");
-        worker.post(()->{release();thread.quitSafely();if(released!=null)released.run();});
+        worker.post(()->{
+            try{release();}finally{thread.quitSafely();if(released!=null)released.run();}
+        });
     }
 }

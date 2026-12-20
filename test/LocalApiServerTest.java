@@ -34,6 +34,10 @@ public final class LocalApiServerTest {
         test(request("GET /other HTTP/1.1\r\n"+auth+"\r\n").startsWith("HTTP/1.1 404"), "Unknown path rejected");
         test(request("POST /api/command HTTP/1.1\r\n"+auth+"Content-Type: application/json\r\nContent-Length: 8193\r\n\r\n").startsWith("HTTP/1.1 400"), "Oversized body rejected");
         test(calls == 2, "Only two valid requests reached app");
+        LocalApiServer listener=new LocalApiServer(java.net.InetAddress.getLoopbackAddress(),0,TOKEN,HANDLER);
+        test(listener.healthy(),"New API listener healthy");
+        listener.close();
+        test(!listener.healthy(),"Closed API listener unhealthy");
         System.out.println(count + " HTTP protocol tests passed");
     }
 }
