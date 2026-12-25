@@ -8,6 +8,12 @@ Android client for [ioBroker.tablet-manager](https://github.com/helfi9999/ioBrok
 
 [Signed APK releases](https://github.com/helfi9999/tablet-manager-android/releases). Existing installations up to 0.3.0 must first receive signed bridge version 0.3.1 from the [old repository](https://github.com/helfi9999/ioBroker.tablet-manager/releases). Keep the existing app installed. Package ID `de.tabletmanager.client` and signing key must remain unchanged. Version 0.3.1 (code 13) changes the update repository only.
 
+### 0.3.7 (code 19) – REST recovery (experimental)
+
+- Check the actual HTTP listener on its own private Wi-Fi address every minute when idle, without credentials or commands. Two consecutive probe failures trigger a listener rebind. A local probe does not establish that ioBroker can reach the tablet.
+- If regular authenticated status requests (at most two minutes apart) cease for five minutes, rebind the listener even if the local probe succeeds. Retry at most once per 15 minutes until status requests return. No periodic idle rebind if regular status requests were never observed. Rebind on Wi-Fi network identity changes even when the IP stays the same. Keep foreground/supported sleep rules, authentication and private-address binding unchanged.
+- Diagnose local probe state and age of the last accepted authenticated status request; log recovery reasons. Five-minute heartbeat keeps roughly a day of quiet history in the 300-line rolling log. Does not log tokens, URLs or request contents. No new Android permissions, no changes to motion, VIS or charging logic.
+
 ### 0.3.6 (code 18) – network stability (experimental)
 
 - Keep using a validated private Wi-Fi network when Android changes the default route; fall back only to a unique eligible Wi-Fi, not VPN or mobile networks. The REST listener still binds only to that private IPv4 address. A real network loss can still interrupt the API.

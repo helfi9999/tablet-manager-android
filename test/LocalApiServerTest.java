@@ -36,8 +36,11 @@ public final class LocalApiServerTest {
         test(calls == 2, "Only two valid requests reached app");
         LocalApiServer listener=new LocalApiServer(java.net.InetAddress.getLoopbackAddress(),0,TOKEN,HANDLER);
         test(listener.healthy(),"New API listener healthy");
+        test(listener.probe(),"Real HTTP self-probe receives authentication challenge");
+        test(calls==2,"Self-probe never calls authenticated app handlers");
         listener.close();
         test(!listener.healthy(),"Closed API listener unhealthy");
+        test(!listener.probe(),"Closed listener fails self-probe");
         System.out.println(count + " HTTP protocol tests passed");
     }
 }

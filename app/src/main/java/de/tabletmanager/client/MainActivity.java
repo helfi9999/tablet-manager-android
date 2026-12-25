@@ -60,7 +60,7 @@ import java.util.concurrent.TimeoutException;
 
 public final class MainActivity extends Activity {
     private static final int API_PORT = 8765;
-    private static final String VERSION = "0.3.6";
+    private static final String VERSION = "0.3.7";
     private static final int CAMERA_PERMISSION = 240;
     private static final int BOOT_NOTIFICATION_PERMISSION = 241;
     private static final int EXPORT_DIAGNOSTICS = 242;
@@ -90,6 +90,8 @@ public final class MainActivity extends Activity {
     private boolean fullscreen;
     private LocalApiServer api;
     private InetAddress boundAddress;
+    private Network boundNetwork,startingNetwork;
+    private final RestRecoveryPolicy restRecovery=new RestRecoveryPolicy();
     private boolean resumed;
     private int apiGeneration;
     private boolean apiStarting;
@@ -682,9 +684,9 @@ public final class MainActivity extends Activity {
         }
         long now=SystemClock.elapsedRealtime();
         if(now>=nextHeartbeat){
-            nextHeartbeat=now+60000L;
+            nextHeartbeat=now+300000L;
             ClientDiagnostics.record("Heartbeat: resumed="+resumed+" interactive="+screenInteractive()
-                +" blank="+blanked+" armed="+autoSleepArmed+" wifi="+wifi+" REST="+apiHealth+" camera="+camera+" VIS="+vis);
+                +" blank="+blanked+" armed="+autoSleepArmed+" wifi="+wifi+" REST="+apiHealth+" probe="+restRecovery.probeState()+" statusAgeSec="+restRecovery.statusAgeSeconds(now)+" camera="+camera+" VIS="+vis);
         }
     }
     private void apiHealth(String next){
@@ -843,15 +845,46 @@ public final class MainActivity extends Activity {
             screenInteractive(),k==null||k.isDeviceSecure());
     }
 
+    private void checkRestProbe(LocalApiServer listener,long now) {
+        if(listener.busy()||!restRecovery.beginProbe(now))return;
+        final int generation=apiGeneration;
+        new Thread(()->{
+            boolean ok=listener.probe();
+            runOnUiThread(()->{
+                if(destroyed||generation!=apiGeneration||api!=listener)return;
+                String before=restRecovery.probeState();
+                restRecovery.finishProbe(ok);
+                if(!before.equals(restRecovery.probeState()))
+                    ClientDiagnostics.record("REST local HTTP probe "+restRecovery.probeState());
+            });
+        },"tablet-manager-rest-probe").start();
+    }
+
     private void startApi() {
         if (!apiAvailable()||!prefs.getBoolean("apiEnabled",false)) return;
         InetAddress address = wifiAddress();
-        if (api != null && address != null && address.equals(boundAddress) && api.healthy()) return;
+        final Network network=selectedWifi;
+        long now=SystemClock.elapsedRealtime();
+        if (api != null && address != null && address.equals(boundAddress)
+            && java.util.Objects.equals(network,boundNetwork) && api.healthy()) {
+            if(restRecovery.failed()){
+                ClientDiagnostics.record("REST watchdog rebind after failed local HTTP probes");
+            }else if(!api.busy()&&restRecovery.idleRebindDue(now)){
+                restRecovery.idleRebindStarted();
+                ClientDiagnostics.record("REST watchdog rebind after missing authenticated status requests");
+            }else{
+                checkRestProbe(api,now);
+                return;
+            }
+        }
         if (apiStarting && address != null && address.equals(startingAddress)
-            && DiagnosticPolicy.setupFresh(apiStartedAt,SystemClock.elapsedRealtime())) return;
+            && java.util.Objects.equals(network,startingNetwork)
+            && DiagnosticPolicy.setupFresh(apiStartedAt,now)) return;
         if(api!=null&&!api.healthy())ClientDiagnostics.record("REST watchdog restarting unhealthy listener");
+        if(api!=null&&address!=null&&(!address.equals(boundAddress)||!java.util.Objects.equals(network,boundNetwork)))
+            ClientDiagnostics.record("REST watchdog rebinding changed Wi-Fi address or network");
         if(apiStarting)ClientDiagnostics.record("REST watchdog replacing incomplete setup");
-        if(api!=null||apiStarting)stopApi();
+        if(api!=null||apiStarting)stopApi(true);
         if (address == null) {
             apiHealth("waiting for private Wi-Fi");
             statusLabel.setText("REST-Steuerung aus: privates WLAN nicht verfügbar");
@@ -860,6 +893,7 @@ public final class MainActivity extends Activity {
         apiStarting=true;
         apiStartedAt=SystemClock.elapsedRealtime();
         startingAddress=address;
+        startingNetwork=network;
         if(!"bind failed".equals(apiHealth))apiHealth("starting");
         final int generation = ++apiGeneration;
         final String secret = token;
@@ -872,7 +906,12 @@ public final class MainActivity extends Activity {
                             throw new IllegalStateException("API stopped");
                     }
                     @Override public String status() throws Exception {
-                        try{return onUi(() -> { checkActive(); return deviceStatus(); });}
+                        try{return onUi(() -> {
+                            checkActive();
+                            String result=deviceStatus();
+                            restRecovery.authenticatedStatus(SystemClock.elapsedRealtime());
+                            return result;
+                        });}
                         catch(Exception e){ClientDiagnostics.exception("REST status failed",e);throw e;}
                     }
                     @Override public String command(String data) throws Exception {
@@ -884,15 +923,18 @@ public final class MainActivity extends Activity {
                     if (!apiAvailable() || !prefs.getBoolean("apiEnabled",false) || generation != apiGeneration){
                         listener.close();
                         if(generation==apiGeneration){
-                            apiStarting=false;apiStartedAt=-1;startingAddress=null;
+                            apiStarting=false;apiStartedAt=-1;startingAddress=null;startingNetwork=null;
                             apiHealth("setup cancelled");
                         }
                     }else {
                         apiStarting=false;
                         apiStartedAt=-1;
                         startingAddress=null;
+                        startingNetwork=null;
                         api = listener;
                         boundAddress = address;
+                        boundNetwork = network;
+                        restRecovery.bound(SystemClock.elapsedRealtime());
                         apiHealth("listening");
                         statusLabel.setText("REST-Steuerung aktiv · " + address.getHostAddress() + ":" + API_PORT);
                     }
@@ -903,9 +945,10 @@ public final class MainActivity extends Activity {
                         apiStarting=false;
                         apiStartedAt=-1;
                         startingAddress=null;
-                        long now=SystemClock.elapsedRealtime();
-                        if(lastBindErrorAt<0||now-lastBindErrorAt>=60000L){
-                            lastBindErrorAt=now;
+                        startingNetwork=null;
+                        long errorAt=SystemClock.elapsedRealtime();
+                        if(lastBindErrorAt<0||errorAt-lastBindErrorAt>=60000L){
+                            lastBindErrorAt=errorAt;
                             ClientDiagnostics.exception("REST bind failed",e);
                         }
                         apiHealth("bind failed");
@@ -916,14 +959,19 @@ public final class MainActivity extends Activity {
         }, "tablet-manager-listener-setup").start();
     }
 
-    private void stopApi() {
+    private void stopApi() { stopApi(false); }
+
+    private void stopApi(boolean preserveStatus) {
         apiGeneration++;
+        restRecovery.closed(preserveStatus);
         apiStarting=false;
         apiStartedAt=-1;
         startingAddress=null;
+        startingNetwork=null;
         if (api != null) api.close();
         api = null;
         boundAddress = null;
+        boundNetwork = null;
         apiHealth("stopped");
         if (statusLabel != null) statusLabel.setText("Lokale Steuerung aus");
     }

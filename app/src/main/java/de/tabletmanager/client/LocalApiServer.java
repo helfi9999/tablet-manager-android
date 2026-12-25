@@ -40,17 +40,44 @@ final class LocalApiServer implements Closeable {
     }
 
     private void serve() {
-        while (running) {
-            try (Socket client = server.accept()) {
-                current = client;
-                clientStarted=System.nanoTime();
-                client.setSoTimeout(2000);
-                handle(client.getInputStream(), client.getOutputStream(), expectedToken, handler);
-            } catch (IOException ignored) {
-                // A disconnected/malformed client must not stop the listener or expose a token.
-            } finally { clientStarted=0;current = null; }
+        try {
+            while (running) {
+                // A failed accept is a listener failure, not a malformed client.
+                // Exit rather than spinning on a permanently unusable socket.
+                Socket accepted=server.accept();
+                try (Socket client = accepted) {
+                    current = client;
+                    clientStarted=System.nanoTime();
+                    client.setSoTimeout(2000);
+                    handle(client.getInputStream(), client.getOutputStream(), expectedToken, handler);
+                } catch (IOException ignored) {
+                    // A disconnected/malformed client must not stop the listener or expose a token.
+                } finally { clientStarted=0;current = null; }
+            }
+        } catch (IOException ignored) {
+            // The watchdog replaces a failed listener.
+        } finally {
+            running=false;
+            try { server.close(); } catch(IOException ignored) {}
         }
     }
+
+    /** Test the real HTTP listener on its exact bound address. No token, command
+     * or user data is sent. 401 is the expected response; no UI handler is called.
+     * Always execute on a background thread. */
+    boolean probe() {
+        if(!healthy())return false;
+        try(Socket client=new Socket()){
+            client.connect(server.getLocalSocketAddress(),1000);
+            client.setSoTimeout(4500);
+            OutputStream out=client.getOutputStream();
+            out.write("GET /api/status HTTP/1.1\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            return "HTTP/1.1 401 Unauthorized".equals(line(client.getInputStream(),128,System.nanoTime()+4500000000L));
+        }catch(IOException|BadRequest|RuntimeException e){return false;}
+    }
+
+    boolean busy(){return clientStarted!=0;}
 
     private static String line(InputStream in, int max, long deadline) throws IOException, BadRequest {
         ByteArrayOutputStream data = new ByteArrayOutputStream();
