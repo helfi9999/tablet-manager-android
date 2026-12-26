@@ -8,6 +8,11 @@ Android client for [ioBroker.tablet-manager](https://github.com/helfi9999/ioBrok
 
 [Signed APK releases](https://github.com/helfi9999/tablet-manager-android/releases). Existing installations up to 0.3.0 must first receive signed bridge version 0.3.1 from the [old repository](https://github.com/helfi9999/ioBroker.tablet-manager/releases). Keep the existing app installed. Package ID `de.tabletmanager.client` and signing key must remain unchanged. Version 0.3.1 (code 13) changes the update repository only.
 
+### 0.3.8 (code 20) – remote display-off configuration (experimental)
+
+- Separate local opt-in **Display-Aus-Fernkonfiguration erlauben** (off by default), in addition to the existing remote configuration permission. Authorized ioBroker clients can change `physicalSleepEnabled` through the authenticated settings API while the app is visible. Camera/local-wake settings, Android notification and camera permissions, screen lock and system timeout remain local. Enabling requires all existing physical-sleep prerequisites; unsupported requests reject the entire patch.
+- Enabling takes effect on the next new blank cycle; disabling cancels a preparing/armed cycle when the app is visible. Wake a sleeping tablet before changing settings. Status reports the separate grant, saved option, armed state, current sleep status and Android timeout in seconds (read-only). No new Android permissions and no change to physical wake/camera processing. Test long-duration display-off on each device before relying on it.
+
 ### 0.3.7 (code 19) – REST recovery (experimental)
 
 - Check the actual HTTP listener on its own private Wi-Fi address every minute when idle, without credentials or commands. Two consecutive probe failures trigger a listener rebind. A local probe does not establish that ioBroker can reach the tablet.

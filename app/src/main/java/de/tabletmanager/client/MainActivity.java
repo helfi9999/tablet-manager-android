@@ -60,7 +60,7 @@ import java.util.concurrent.TimeoutException;
 
 public final class MainActivity extends Activity {
     private static final int API_PORT = 8765;
-    private static final String VERSION = "0.3.7";
+    private static final String VERSION = "0.3.8";
     private static final int CAMERA_PERMISSION = 240;
     private static final int BOOT_NOTIFICATION_PERMISSION = 241;
     private static final int EXPORT_DIAGNOSTICS = 242;
@@ -512,6 +512,20 @@ public final class MainActivity extends Activity {
             if(!checked)physicalSleep.setChecked(false);
         });
         content.addView(physicalSleep);
+        Switch remotePhysicalSleep=new Switch(this);
+        remotePhysicalSleep.setText("Display-Aus-Fernkonfiguration erlauben");
+        remotePhysicalSleep.setChecked(prefs.getBoolean(AutoSleepPolicy.REMOTE_ALLOWED,false));
+        Runnable refreshRemoteSleep=()->remotePhysicalSleep.setEnabled(enabled.isChecked()&&remoteSettings.isChecked());
+        enabled.setOnCheckedChangeListener((view,checked)->{
+            remoteSettings.setEnabled(checked);
+            refreshRemoteSleep.run();
+        });
+        remoteSettings.setOnCheckedChangeListener((view,checked)->refreshRemoteSleep.run());
+        refreshRemoteSleep.run();
+        content.addView(remotePhysicalSleep);
+        content.addView(text("Optionale separate Freigabe: ioBroker darf den experimentellen Display-Aus-Modus ändern. "
+            +"Bei aktivem Modus kann die Kamera auch bei ausgeschaltetem Bildschirm arbeiten. "
+            +"Kamera-, Benachrichtigungs- und Displaysperren-Einstellungen bleiben lokal. Standard: aus.",13));
         content.addView(text("Für fest installierte Tablets: Android-Bildschirmtimeout auf 15 Sekunden stellen, "
             +"Displaysperre ohne PIN/Wischgeste und Benachrichtigungen erlauben. Die Kamera bleibt beim Display-Aus aktiv "
             +"und kann das Gerät bei Bewegung aufwecken. Keine Speicherung von Bildern. "
@@ -589,6 +603,7 @@ public final class MainActivity extends Activity {
             autoSleepBlocked=false;
             autoSleepStatus="Bereit";
             prefs.edit().putBoolean(AutoSleepPolicy.ENABLED,usePhysicalSleep)
+                .putBoolean(AutoSleepPolicy.REMOTE_ALLOWED,enabled.isChecked()&&remoteSettings.isChecked()&&remotePhysicalSleep.isChecked())
                 .putBoolean(StartupPolicy.AUTO_START,bootStart.isChecked())
                 .putBoolean(StartupPolicy.FULLSCREEN,startFullscreen.isChecked())
                 .putBoolean(VisRecoveryPolicy.ENABLED,recoverVis.isChecked())
@@ -1399,6 +1414,9 @@ public final class MainActivity extends Activity {
         data.put("blanked", blanked);
         data.put("physicalSleepEnabled",prefs.getBoolean(AutoSleepPolicy.ENABLED,false));
         data.put("physicalSleepArmed",autoSleepArmed);
+        data.put("physicalSleepRemoteAllowed",prefs.getBoolean(RemoteSettingsPolicy.ALLOWED,false)&&prefs.getBoolean(AutoSleepPolicy.REMOTE_ALLOWED,false));
+        long androidTimeout=screenTimeout();
+        if(androidTimeout>=0)data.put("androidScreenTimeoutSeconds",androidTimeout/1000L);
         data.put("physicalSleepStatus",autoSleepStatus);
         CameraMonitor.Snapshot camera = cameraSnapshot();
         boolean allowed = prefs.getBoolean("cameraEnabled",false) &&
@@ -1442,6 +1460,16 @@ public final class MainActivity extends Activity {
         java.util.Map<String,Object> patch;
         try {patch=RemoteSettingsPolicy.validate(raw);}
         catch(IllegalArgumentException e){throw new LocalApiServer.BadRequest("Invalid settings");}
+        // Validate the entire physical-sleep request before changing any preference.
+        // Apply only while visible, with explicit separate local consent.
+        if(patch.containsKey(AutoSleepPolicy.ENABLED)&&!AutoSleepPolicy.canChangeRemotely(
+                prefs.getBoolean(AutoSleepPolicy.REMOTE_ALLOWED,false),autoSleepForeground(),
+                Boolean.TRUE.equals(patch.get(AutoSleepPolicy.ENABLED)),
+                prefs.getBoolean("cameraEnabled",false),prefs.getBoolean("localWakeEnabled",false),
+                WakeTestService.notificationsAllowed(this)&&checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED,
+                WakeTestService.noSecureLock(this),screenTimeout()))
+            throw new LocalApiServer.BadRequest("Display-Aus-Fernkonfiguration oder Voraussetzungen fehlen");
+        boolean previousSleep=prefs.getBoolean(AutoSleepPolicy.ENABLED,false);
         String previousAddress=prefs.getString("startUrl","");
         boolean previousRecovery=prefs.getBoolean(VisRecoveryPolicy.ENABLED,false);
         int previousSensitivity=prefs.getInt("cameraSensitivity",50);
@@ -1455,6 +1483,16 @@ public final class MainActivity extends Activity {
             else editor.putString(key,(String)next);
         }
         editor.apply();
+        if(patch.containsKey(AutoSleepPolicy.ENABLED)&&previousSleep!=prefs.getBoolean(AutoSleepPolicy.ENABLED,false)){
+            autoSleepBlocked=false;
+            autoSleepStatus="Bereit";
+            ClientDiagnostics.record("Remote physical sleep "+(prefs.getBoolean(AutoSleepPolicy.ENABLED,false)?"enabled":"disabled"));
+            // Never start sleeping halfway through an API response. A newly enabled
+            // preference is used at the next blank transition. Cancel an in-flight
+            // cycle on disabling and leave ordinary camera/blank behavior intact.
+            if(!prefs.getBoolean(AutoSleepPolicy.ENABLED,false)&&(autoSleepRequested||autoSleepArmed))
+                setBlank(false);
+        }
         String address=prefs.getString("startUrl","");
         boolean addressChanged=NavigationPolicy.addressChanged(previousAddress,address);
         if(addressChanged) {

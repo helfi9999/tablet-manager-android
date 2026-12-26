@@ -45,7 +45,7 @@ final class RemoteSettingsPolicy {
                     break;
                 case "webZoomEnabled":case "webOverview":case "webWideViewport":case "webDesktopMode":
                 case "webResetZoom":case "webPositionLock":case "autoStartEnabled":case "fullscreenOnStart":
-                case "visRecoveryEnabled":
+                case "visRecoveryEnabled":case "physicalSleepEnabled":
                     if(!(value instanceof Boolean))throw new IllegalArgumentException("Invalid switch");
                     break;
                 default:throw new IllegalArgumentException("Unsupported setting");

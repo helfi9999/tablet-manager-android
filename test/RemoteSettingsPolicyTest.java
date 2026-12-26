@@ -21,10 +21,12 @@ public final class RemoteSettingsPolicyTest {
         input.put("webTextZoom",150.0);
         input.put("cameraSensitivity",1);
         input.put("autoStartEnabled",true);
+        input.put("physicalSleepEnabled",false);
         Map<String,Object> result=RemoteSettingsPolicy.validate(input);
-        check(result.size()==5&&result.get("webTextZoom").equals(150));
+        check(result.size()==6&&result.get("webTextZoom").equals(150));
         check(RemoteSettingsPolicy.preferenceKey("autoStartEnabled").equals(StartupPolicy.AUTO_START));
         reject("token","secret");reject("apiEnabled",true);reject("remoteSettingsAllowed",true);
+        reject("physicalSleepRemoteAllowed",true);reject("physicalSleepEnabled","true");reject("androidScreenTimeoutSeconds",15);
         reject("cameraEnabled",true);reject("webPositionLock","true");reject("webInitialScale",9);
         reject("cameraSensitivity",101);reject("webTextZoom",50.5);reject("webTextZoom",Double.NaN);
         reject("startUrl","file:///etc/passwd");reject("startUrl","http://user:pass@example.org/");

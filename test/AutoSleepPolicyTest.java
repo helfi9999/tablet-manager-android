@@ -11,6 +11,16 @@ public final class AutoSleepPolicyTest {
         check(!AutoSleepPolicy.canStart(true,true,true,true,false,true,15000),"permissions required");
         check(!AutoSleepPolicy.canStart(true,true,true,true,true,false,15000),"secure lock never bypassed");
         check(!AutoSleepPolicy.canStart(true,true,true,true,true,true,600000),"long timeout fallback");
+        check(AutoSleepPolicy.canChangeRemotely(true,true,true,true,true,true,true,15000),"remote opt-in with all prerequisites");
+        check(!AutoSleepPolicy.canChangeRemotely(false,true,true,true,true,true,true,15000),"explicit separate local permission required");
+        check(!AutoSleepPolicy.canChangeRemotely(true,false,true,true,true,true,true,15000),"no background setting changes");
+        check(!AutoSleepPolicy.canChangeRemotely(true,true,true,false,true,true,true,15000),"no remote camera enable");
+        check(!AutoSleepPolicy.canChangeRemotely(true,true,true,true,false,true,true,15000),"no remote local wake enable");
+        check(!AutoSleepPolicy.canChangeRemotely(true,true,true,true,true,false,true,15000),"no remote permission grant");
+        check(!AutoSleepPolicy.canChangeRemotely(true,true,true,true,true,true,false,15000),"never bypass secure lock");
+        check(!AutoSleepPolicy.canChangeRemotely(true,true,true,true,true,true,true,600000),"system timeout remains local");
+        check(AutoSleepPolicy.canChangeRemotely(true,true,false,false,false,false,false,-1),"disable remains possible even when prerequisites no longer hold");
+        check(!AutoSleepPolicy.canChangeRemotely(false,true,false,true,true,true,true,15000),"disable also needs explicit permission");
         check(AutoSleepPolicy.offDeadline(1000,15000)==31000,"bounded wait for system timeout");
         check(AutoSleepPolicy.freshMotion(1000,4500,4550),"fresh motion");
         check(!AutoSleepPolicy.freshMotion(1000,2000,2050),"ignore exposure settling");
