@@ -60,7 +60,7 @@ import java.util.concurrent.TimeoutException;
 
 public final class MainActivity extends Activity {
     private static final int API_PORT = 8765;
-    private static final String VERSION = "0.3.8";
+    private static final String VERSION = "0.3.9";
     private static final int CAMERA_PERMISSION = 240;
     private static final int BOOT_NOTIFICATION_PERMISSION = 241;
     private static final int EXPORT_DIAGNOSTICS = 242;
@@ -1162,7 +1162,7 @@ public final class MainActivity extends Activity {
     }
 
     private void checkVisRecovery() {
-        if(!resumed||destroyed||!visRecovery.active()||pendingBootUrl!=null||settingsOpen||webDisplayDialogOpen)return;
+        if(!resumed||destroyed||!screenInteractive()||!visRecovery.active()||pendingBootUrl!=null||settingsOpen||webDisplayDialogOpen)return;
         // Don't read the previous document's URL while a main-frame navigation is in flight.
         // Hash navigation may not produce onPageStarted; otherwise read the actual latest URL.
         long now=SystemClock.elapsedRealtime();
@@ -1194,7 +1194,7 @@ public final class MainActivity extends Activity {
                 url->(HttpURLConnection)network.openConnection(url));
             runOnUiThread(()->{
                 recoveryProbeRunning=false;
-                if(destroyed||!resumed||settingsOpen||webDisplayDialogOpen||
+                if(destroyed||!resumed||!screenInteractive()||settingsOpen||webDisplayDialogOpen||
                     generation!=visRecovery.generation()||!network.equals(activeWifiNetwork())||
                     SystemClock.elapsedRealtime()<recoveryLoadingUntil)return;
                 visRecovery.observeCurrent(web.getUrl());
@@ -1202,6 +1202,7 @@ public final class MainActivity extends Activity {
                 if(visRecovery.checked(result,SystemClock.elapsedRealtime(),System.currentTimeMillis())) {
                     String target=visRecovery.target();
                     if(target==null)return;
+                    ClientDiagnostics.record("VIS recovery reload requested");
                     // If the current document is still displayed, force a real reload rather
                     // than a hash-only navigation. If Android shows an error page, reopen target.
                     recoveryLoadingUntil=SystemClock.elapsedRealtime()+15000L;
@@ -1238,6 +1239,15 @@ public final class MainActivity extends Activity {
         super.onResume();
         ClientDiagnostics.record("Activity resumed");
         resumed = true;
+        web.onResume();
+        // The camera service may already have cleared autoSleepArmed before onResume.
+        // Consume the recorded physical screen-off cycle rather than testing that flag now.
+        if(SystemClock.elapsedRealtime()>=recoveryLoadingUntil)visRecovery.observeCurrent(web.getUrl());
+        long wakeSleepDuration=visRecovery.physicalWake(SystemClock.elapsedRealtime());
+        if(wakeSleepDuration>=0){
+            nextRecoveryProbeAt=0;
+            ClientDiagnostics.record("VIS wake recovery scheduled; screenOffSec="+(wakeSleepDuration/1000L));
+        }
         ensureScreenAwake();
         if(autoSleepArmed&&screenInteractive())WakeTestService.endAutomatic(this,false);
         applyWindowBrightness();
@@ -1255,6 +1265,8 @@ public final class MainActivity extends Activity {
         super.onPause();
         ClientDiagnostics.record("Activity paused; armed="+autoSleepArmed+" interactive="+screenInteractive());
         resumed = false;
+        rememberPhysicalVisSleep();
+        web.onPause();
         visRecovery.invalidateProbe();
         networkHandler.removeCallbacks(networkWatch);
         if(!autoSleepArmed){
@@ -1270,8 +1282,18 @@ public final class MainActivity extends Activity {
         // Its request guard denies access when another app is foreground and the display is on.
         // The camera service ends the cycle when the user leaves the app.
     }
+    private void rememberPhysicalVisSleep(){
+        if(autoSleepArmed&&!screenInteractive()){
+            long now=SystemClock.elapsedRealtime();
+            if(now>=recoveryLoadingUntil)visRecovery.observeCurrent(web.getUrl());
+            visRecovery.physicalSleepStarted(now);
+        }
+    }
+
     @Override protected void onStop(){
         super.onStop();
+        // Some devices switch to non-interactive only after onPause.
+        rememberPhysicalVisSleep();
         ClientDiagnostics.record("Activity stopped");
     }
     @Override protected void onUserLeaveHint(){

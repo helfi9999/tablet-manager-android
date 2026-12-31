@@ -5,18 +5,21 @@ import java.util.Objects;
 
 /**
  * Foreground-only, event-driven recovery of the configured VIS runtime.
- * No browser/backend credentials, no arbitrary URL probes, no repeated reloads while healthy.
+ * No browser/backend credentials, no arbitrary URL probes; reload only after
+ * an observed outage or an eligible physical screen-off cycle.
  * All mutable policy methods are called from the UI thread.
  */
 final class VisRecoveryPolicy {
     static final String ENABLED="visRecoveryEnabled";
     static final long PROBE_INTERVAL_MS=10000L, MIN_RELOAD_INTERVAL_MS=30000L;
+    static final long WAKE_REFRESH_MIN_SLEEP_MS=60000L;
     enum Result { AVAILABLE, UNAVAILABLE, BLOCKED }
 
     private boolean enabled, pending, pageBlocked;
     private String endpoint, target;
     private long nextReloadAllowed;
     private long lastReload;
+    private long physicalSleepAt=-1L;
     private int generation, failedProbes;
     private String status="off";
 
@@ -56,6 +59,7 @@ final class VisRecoveryPolicy {
         pending=false;
         pageBlocked=false;
         nextReloadAllowed=0;
+        physicalSleepAt=-1L;
         failedProbes=0;
         generation++;
         status=enabled?"idle":"off";
@@ -77,6 +81,7 @@ final class VisRecoveryPolicy {
                 // A new VIS project in the same runtime must not use a previous probe result.
                 generation++;
                 failedProbes=0;
+                physicalSleepAt=-1L;
                 if(pageBlocked){pageBlocked=false;status="checking";}
             }
             target=url;
@@ -84,6 +89,7 @@ final class VisRecoveryPolicy {
             // A deliberate navigation away from the configured VIS cancels old recovery.
             generation++;
             target=null;
+            physicalSleepAt=-1L;
             failedProbes=0;
             pending=false;
             pageBlocked=false;
@@ -134,6 +140,28 @@ final class VisRecoveryPolicy {
         if(!active()||pageBlocked)return;
         pending=true;
         status="waitingWifi";
+    }
+
+    // Called only when Android is non-interactive during our armed display-off cycle.
+    // Remember the first observation: onPause and onStop can both report the same sleep.
+    void physicalSleepStarted(long elapsed) {
+        if(active()&&!pageBlocked&&physicalSleepAt<0)physicalSleepAt=elapsed;
+    }
+
+    // Consume this cycle once; an ordinary resume or a short screen-off cycle does not
+    // cause a new reload. Even a healthy HTTP probe cannot prove VIS widgets are fresh.
+    // The usual probe, blocked-page guard and reload cooldown still gate the reload.
+    // Return the measured sleep duration for diagnostics, or -1 if not scheduled.
+    long physicalWake(long elapsed) {
+        long started=physicalSleepAt;
+        physicalSleepAt=-1L;
+        if(started<0||elapsed<started||!active()||pageBlocked)return -1L;
+        long duration=elapsed-started;
+        if(duration<WAKE_REFRESH_MIN_SLEEP_MS)return -1L;
+        invalidateProbe();
+        pending=true;
+        status="checking";
+        return duration;
     }
 
     // True exactly when the caller should issue a reload of the latest target.

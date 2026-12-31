@@ -79,6 +79,46 @@ public final class VisRecoveryPolicyTest {
         require(p.generation()!=generation,"pause invalidates old probe");
         p.reset(true,"http://host/action","http://host/action");
         require(!p.active()&&"idle".equals(p.status()),"no arbitrary health URL");
+        // A physical wake is a separate recovery trigger even with a healthy server.
+        p.reset(true,START,VIEW);
+        require(p.physicalWake(60000)==-1&&!p.pending(),"ordinary resume no refresh");
+        p.physicalSleepStarted(0);
+        require(p.physicalWake(59999)==-1&&!p.pending(),"short sleep no refresh");
+        p.physicalSleepStarted(100000);
+        p.physicalSleepStarted(101000); // onStop must not restart the clock
+        generation=p.generation();
+        require(p.physicalWake(160000)==60000&&p.pending(),"long sleep schedules refresh at threshold");
+        require(p.generation()!=generation,"wake invalidates stale probe");
+        require(p.physicalWake(160001)==-1,"consume wake once");
+        require(!p.checked(DOWN,160000,161000)&&p.pending(),"wait for server after physical wake");
+        require(!p.checked(BLOCKED,160001,161001)&&p.pending(),"blocked probe does not reload");
+        require(p.checked(UP,160002,161002)&&VIEW.equals(p.target()),"reload current route after physical wake");
+        require(!p.checked(UP,170000,171000),"healthy probe does not reload again");
+
+        p.reset(true,START,VIEW);
+        p.physicalSleepStarted(0);
+        p.observe(BASE+"?main#Kueche");
+        require(p.physicalWake(61000)==61000&&p.pending(),"hash navigation preserves cycle");
+        require(p.checked(UP,61000,62000)&&next.equals(p.target()),"latest hash is retained");
+        p.reset(true,START,VIEW);
+        p.physicalSleepStarted(0);
+        p.observe(BASE+"?other#Main");
+        require(p.physicalWake(61000)==-1&&!p.pending(),"new project cancels old sleep");
+        p.reset(true,START,VIEW);
+        p.physicalSleepStarted(0);
+        p.observe("https://other.test/vis-2/?main");
+        require(p.physicalWake(61000)==-1&&!p.pending(),"leaving VIS cancels old sleep");
+        p.reset(false,START,VIEW);
+        p.physicalSleepStarted(0);
+        require(p.physicalWake(61000)==-1&&!p.pending(),"disabled wake recovery");
+        p.reset(true,START,VIEW);
+        p.physicalSleepStarted(0);
+        p.mainError(BASE+"?main",BLOCKED);
+        require(p.physicalWake(61000)==-1&&!p.pending(),"blocked document cannot wake reload");
+        p.reset(true,START,VIEW);
+        p.physicalSleepStarted(0);
+        p.reset(true,START,VIEW);
+        require(p.physicalWake(61000)==-1&&!p.pending(),"reset cancels old cycle");
         System.out.println("VisRecoveryPolicyTest passed");
     }
 }

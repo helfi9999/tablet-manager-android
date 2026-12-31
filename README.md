@@ -8,6 +8,12 @@ Android client for [ioBroker.tablet-manager](https://github.com/helfi9999/ioBrok
 
 [Signed APK releases](https://github.com/helfi9999/tablet-manager-android/releases). Existing installations up to 0.3.0 must first receive signed bridge version 0.3.1 from the [old repository](https://github.com/helfi9999/ioBroker.tablet-manager/releases). Keep the existing app installed. Package ID `de.tabletmanager.client` and signing key must remain unchanged. Version 0.3.1 (code 13) changes the update repository only.
 
+### 0.3.9 (code 21) – VIS recovery after physical display sleep (test build)
+
+- Pair WebView pause/resume with the Activity lifecycle. With automatic VIS recovery enabled, remember an actual armed, non-interactive display-off cycle and schedule one refresh on resume after at least 60 seconds. A successful HTTP probe of the configured runtime is still required; honor the existing reload cooldown, blocked-page handling and latest VIS route (including its fragment). Ordinary resumes and shorter sleeps do not request an additional reload.
+- Add local diagnostics for the scheduled wake refresh (sleep duration) and actual automatic reload request, without logging VIS URLs or credentials. HTTP reachability does not verify widget freshness; exercise the clock and data widgets after long and short sleep on target tablets before publishing.
+- No changes to camera processing, physical sleep/wake, REST authentication or Android permissions. Requires the existing production signing key for in-place installation.
+
 ### 0.3.8 (code 20) – remote display-off configuration (experimental)
 
 - Separate local opt-in **Display-Aus-Fernkonfiguration erlauben** (off by default), in addition to the existing remote configuration permission. Authorized ioBroker clients can change `physicalSleepEnabled` through the authenticated settings API while the app is visible. Camera/local-wake settings, Android notification and camera permissions, screen lock and system timeout remain local. Enabling requires all existing physical-sleep prerequisites; unsupported requests reject the entire patch.
