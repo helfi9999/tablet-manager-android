@@ -60,7 +60,7 @@ import java.util.concurrent.TimeoutException;
 
 public final class MainActivity extends Activity {
     private static final int API_PORT = 8765;
-    private static final String VERSION = "0.3.9";
+    private static final String VERSION = "0.3.10";
     private static final int CAMERA_PERMISSION = 240;
     private static final int BOOT_NOTIFICATION_PERMISSION = 241;
     private static final int EXPORT_DIAGNOSTICS = 242;
@@ -476,7 +476,7 @@ public final class MainActivity extends Activity {
         recoverVis.setText("VIS nach Verbindungsausfall wiederherstellen");
         recoverVis.setChecked(prefs.getBoolean(VisRecoveryPolicy.ENABLED,false));
         content.addView(recoverVis);
-        content.addView(text("Prüft die eingestellte VIS-Webadresse etwa alle 10 Sekunden über WLAN. Nach einem Ausfall wird die zuletzt geöffnete VIS-Ansicht neu geladen, sobald der Webserver wieder antwortet. Keine regelmäßigen Reloads bei erreichbarem Server.",13));
+        content.addView(text("Prüft die eingestellte VIS-Webadresse etwa alle 10 Sekunden über WLAN. Nach einem Ausfall oder mindestens 60 Sekunden physischem Display-Aus wird die zuletzt geöffnete VIS-Ansicht bei erreichbarem Webserver neu geladen.",13));
         content.addView(text("VIS-Verbindungsstatus: "+recoveryStatusText(visRecovery.status()),13));
         Switch enabled = new Switch(this);
         enabled.setText("Lokale REST-Steuerung erlauben");
@@ -489,6 +489,12 @@ public final class MainActivity extends Activity {
         enabled.setOnCheckedChangeListener((view,checked)->remoteSettings.setEnabled(checked));
         content.addView(remoteSettings);
         content.addView(text("Erlaubt dem verbundenen ioBroker, VIS-Adresse, Darstellung, Kameraempfindlichkeit und Startoptionen zu ändern. Token und Berechtigungen bleiben lokal.",13));
+        Switch remoteDiagnostics=new Switch(this);
+        remoteDiagnostics.setText("Diagnoseabruf über ioBroker erlauben");
+        remoteDiagnostics.setChecked(prefs.getBoolean(DiagnosticPolicy.REMOTE_ALLOWED,false));
+        remoteDiagnostics.setEnabled(enabled.isChecked());
+        content.addView(remoteDiagnostics);
+        content.addView(text("Erlaubt dem authentifizierten ioBroker den Abruf der letzten 300 lokalen Diagnoseeinträge, auch während eines eigenen Display-Aus-Zyklus. Nur im geschützten WLAN. Standard: aus.",13));
         Switch cameraEnabled = new Switch(this);
         cameraEnabled.setText("Frontkamera: Bewegung und relative Helligkeit");
         cameraEnabled.setChecked(prefs.getBoolean("cameraEnabled",false));
@@ -518,6 +524,8 @@ public final class MainActivity extends Activity {
         Runnable refreshRemoteSleep=()->remotePhysicalSleep.setEnabled(enabled.isChecked()&&remoteSettings.isChecked());
         enabled.setOnCheckedChangeListener((view,checked)->{
             remoteSettings.setEnabled(checked);
+            remoteDiagnostics.setEnabled(checked);
+            if(!checked)remoteDiagnostics.setChecked(false);
             refreshRemoteSleep.run();
         });
         remoteSettings.setOnCheckedChangeListener((view,checked)->refreshRemoteSleep.run());
@@ -609,6 +617,7 @@ public final class MainActivity extends Activity {
                 .putBoolean(VisRecoveryPolicy.ENABLED,recoverVis.isChecked())
                 .putString("startUrl", address).putBoolean("apiEnabled", enabled.isChecked())
                 .putBoolean(RemoteSettingsPolicy.ALLOWED,enabled.isChecked()&&remoteSettings.isChecked())
+                .putBoolean(DiagnosticPolicy.REMOTE_ALLOWED,enabled.isChecked()&&remoteDiagnostics.isChecked())
                 .putString("token",token).putBoolean("localWakeEnabled",localWake.isChecked())
                 .putBoolean("cameraEnabled",cameraEnabled.isChecked()).putInt("cameraSensitivity",sensitivity.getProgress()+1).apply();
             // Preserve the actual VIS view, WebView session and pending boot WLAN recovery
@@ -928,6 +937,20 @@ public final class MainActivity extends Activity {
                             return result;
                         });}
                         catch(Exception e){ClientDiagnostics.exception("REST status failed",e);throw e;}
+                    }
+                    @Override public String diagnostics() throws Exception {
+                        return onUi(() -> {
+                            // Existing private-WLAN listener and generation guard applies even
+                            // during an owned, armed display-off cycle. No other background access.
+                            checkActive();
+                            if(!DiagnosticPolicy.canReadRemotely(apiAvailable(),
+                                prefs.getBoolean(DiagnosticPolicy.REMOTE_ALLOWED,false))||settingsOpen)
+                                throw new LocalApiServer.Forbidden();
+                            JSONObject result=new JSONObject();
+                            result.put("apiVersion",1);
+                            result.put("history",ClientDiagnostics.history());
+                            return result.toString();
+                        });
                     }
                     @Override public String command(String data) throws Exception {
                         try{return onUi(() -> { checkActive(); return execute(data); });}
@@ -1407,6 +1430,7 @@ public final class MainActivity extends Activity {
         data.put("model", Build.MODEL);
         data.put("appVersion", VERSION);
         data.put("androidVersion", Build.VERSION.RELEASE);
+        data.put("diagnosticsRemoteAllowed",prefs.getBoolean(DiagnosticPolicy.REMOTE_ALLOWED,false));
         data.put("remoteSettingsAllowed",prefs.getBoolean(RemoteSettingsPolicy.ALLOWED,false));
         data.put("startUrl",prefs.getString("startUrl",""));
         data.put("cameraSensitivity",Math.max(1,Math.min(100,prefs.getInt("cameraSensitivity",50))));

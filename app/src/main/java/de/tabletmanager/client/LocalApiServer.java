@@ -12,12 +12,15 @@ import java.util.Map;
 final class LocalApiServer implements Closeable {
     interface Handler {
         String status() throws Exception;
+        String diagnostics() throws Exception;
         String command(String json) throws Exception;
     }
 
     static final class BadRequest extends Exception {
         BadRequest(String message) { super(message); }
     }
+
+    static final class Forbidden extends Exception { private static final long serialVersionUID=1L; }
 
     private final ServerSocket server;
     private final byte[] expectedToken;
@@ -102,6 +105,7 @@ final class LocalApiServer implements Closeable {
         switch (code) {
             case 200: reason = "OK"; break;
             case 401: reason = "Unauthorized"; break;
+            case 403: reason = "Forbidden"; break;
             case 404: reason = "Not Found"; break;
             case 500: reason = "Internal Server Error"; break;
             default: reason = "Bad Request";
@@ -149,6 +153,12 @@ final class LocalApiServer implements Closeable {
                 reply(out, 200, handler.status());
                 return;
             }
+            if (request[0].equals("GET") && request[1].equals("/api/diagnostics")) {
+                if (headers.containsKey("content-length") && !headers.get("content-length").equals("0"))
+                    throw new BadRequest("Unexpected body");
+                reply(out, 200, handler.diagnostics());
+                return;
+            }
             if (request[0].equals("POST") && request[1].equals("/api/command")) {
                 String type = headers.get("content-type");
                 String length = headers.get("content-length");
@@ -168,6 +178,8 @@ final class LocalApiServer implements Closeable {
                 return;
             }
             reply(out, 404, "{\"ok\":false,\"error\":\"Unknown endpoint\"}");
+        } catch (Forbidden e) {
+            reply(out, 403, "{\"ok\":false,\"error\":\"Diagnostics not permitted\"}");
         } catch (BadRequest e) {
             reply(out, 400, "{\"ok\":false,\"error\":\"Invalid request or unsupported command\"}");
         } catch (EOFException e) {

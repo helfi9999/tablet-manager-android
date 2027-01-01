@@ -17,6 +17,10 @@ public final class DiagnosticPolicyTest {
         check(DiagnosticPolicy.clientHealthy(0,20000000000L),"idle socket healthy");
         check(DiagnosticPolicy.clientHealthy(1000000000L,3000000000L),"active request healthy");
         check(!DiagnosticPolicy.clientHealthy(1000000000L,16000000000L),"stalled client detected");
+        check(!DiagnosticPolicy.canReadRemotely(false,false),"inactive and no grant");
+        check(!DiagnosticPolicy.canReadRemotely(true,false),"grant required");
+        check(!DiagnosticPolicy.canReadRemotely(false,true),"active API required");
+        check(DiagnosticPolicy.canReadRemotely(true,true),"explicit grant and active API");
         System.out.println("DiagnosticPolicyTest passed");
     }
 }

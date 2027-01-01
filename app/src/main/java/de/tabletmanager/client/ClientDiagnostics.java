@@ -9,7 +9,7 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 
-/** Never sends data or records URLs, tokens, camera frames, HTTP bodies or exception messages. */
+/** Records local diagnostics only; never records URLs, tokens, camera frames, HTTP bodies or exception messages. */
 final class ClientDiagnostics {
     private static SharedPreferences prefs;
     private static boolean initialized;

@@ -1,8 +1,12 @@
 package de.tabletmanager.client;
 
-/** Bounded, local-only diagnostic history. Callers must never include user settings or payloads. */
+/** Bounded diagnostic history; export is separately authorized. Callers must never include user settings or payloads. */
 final class DiagnosticPolicy {
     static final int MAX_LINES=300, MAX_LINE=220;
+    static final String REMOTE_ALLOWED="diagnosticsRemoteAllowed";
+    static boolean canReadRemotely(boolean apiActive,boolean localGrant){
+        return apiActive&&localGrant;
+    }
     static String append(String history,String line){
         String safe=line.replace('\n',' ').replace('\r',' ');
         if(safe.length()>MAX_LINE)safe=safe.substring(0,MAX_LINE);

@@ -8,6 +8,13 @@ Android client for [ioBroker.tablet-manager](https://github.com/helfi9999/ioBrok
 
 [Signed APK releases](https://github.com/helfi9999/tablet-manager-android/releases). Existing installations up to 0.3.0 must first receive signed bridge version 0.3.1 from the [old repository](https://github.com/helfi9999/ioBroker.tablet-manager/releases). Keep the existing app installed. Package ID `de.tabletmanager.client` and signing key must remain unchanged. Version 0.3.1 (code 13) changes the update repository only.
 
+### 0.3.10 (code 22) – opt-in remote diagnostics (test build)
+
+- Enable **Diagnoseabruf über ioBroker erlauben** locally in the app settings. It is off by default, independent of remote configuration, and cannot be changed through the API. Disabling local REST control revokes the grant.
+- Authenticated read-only `GET /api/diagnostics` returns the existing bounded history (up to 300 lines) as JSON. It is available in the foreground or during an already supported, owned physical display-off cycle. No wake, file browsing, remote clearing, new permission, or generic background access.
+- The existing private-Wi-Fi HTTP API is unencrypted; use a trusted network only, no port forwarding. The history contains event timing and device state but no tokens, VIS URLs, request bodies or camera images. Use Adapter 0.3.13 or later for the Admin diagnostic view.
+- Includes the 0.3.9 wake recovery changes. Test in-place installation with the existing signing key before publishing.
+
 ### 0.3.9 (code 21) – VIS recovery after physical display sleep (test build)
 
 - Pair WebView pause/resume with the Activity lifecycle. With automatic VIS recovery enabled, remember an actual armed, non-interactive display-off cycle and schedule one refresh on resume after at least 60 seconds. A successful HTTP probe of the configured runtime is still required; honor the existing reload cooldown, blocked-page handling and latest VIS route (including its fragment). Ordinary resumes and shorter sleeps do not request an additional reload.
